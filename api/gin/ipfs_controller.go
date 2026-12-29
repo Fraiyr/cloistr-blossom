@@ -30,7 +30,11 @@ func pinBlob(
 
 		// Check if blob exists
 		exists, err := services.Blob().Exists(ctx.Request.Context(), hash)
-		if err != nil || !exists {
+		if err != nil {
+			abortLookupUnavailable(ctx)
+			return
+		}
+		if !exists {
 			clerrors.NotFound(clerrors.CodeResourceNotFound, "blob not found").Abort(ctx)
 			return
 		}

@@ -7,6 +7,11 @@ import (
 
 var (
 	ErrBlobNotFound = errors.New("blob not found")
+	// ErrBlobUnavailable means a blob lookup failed for a reason other than
+	// the blob being absent: the database or the object store could not be
+	// read. It must never be reported as not found, because clients act on
+	// "not found" by forgetting the file.
+	ErrBlobUnavailable = errors.New("blob lookup failed")
 	// ErrBlobServerEncrypted means the operation would expose a server-encrypted
 	// blob's stored bytes, which are ciphertext, as its content.
 	ErrBlobServerEncrypted = errors.New("blob is stored with server-side encryption")

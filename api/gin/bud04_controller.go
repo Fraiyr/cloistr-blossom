@@ -1,6 +1,8 @@
 package gin
 
 import (
+	"errors"
+
 	clerrors "git.aegis-hq.xyz/coldforge/cloistr-common/errors"
 	"net/http"
 	"net/url"
@@ -99,6 +101,10 @@ func mirrorBlob(
 			encryptionMode,
 		)
 		if err != nil {
+			if errors.Is(err, core.ErrBlobUnavailable) {
+				abortLookupUnavailable(ctx)
+				return
+			}
 			clerrors.BadRequest(clerrors.CodeInvalidInput, err.Error()).Abort(ctx)
 			return
 		}

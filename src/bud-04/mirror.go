@@ -53,10 +53,17 @@ func MirrorBlob(
 	}
 
 	var blobBytes []byte
-	if blob, err := services.Blob().GetFromHash(ctx, authHash); err == nil && (len(blob.Blob) > 0 || blob.Size == 0) {
+	blob, err := services.Blob().GetFromHash(ctx, authHash)
+	if err != nil && !errors.Is(err, core.ErrBlobNotFound) {
+		// The server cannot tell whether it holds the blob. Say so rather
+		// than treat it as absent and fetch it again.
+		if errors.Is(err, core.ErrBlobUnavailable) {
+			return nil, fmt.Errorf("look up blob: %w", err)
+		}
+		return nil, fmt.Errorf("look up blob: %w: %w", core.ErrBlobUnavailable, err)
+	}
+	if err == nil && (len(blob.Blob) > 0 || blob.Size == 0) {
 		// Already stored: reference it for this user without refetching.
-		// GetFromHash leaves the bytes empty when the storage read fails, so
-		// that case falls through to a fetch instead.
 		blobBytes = blob.Blob
 	} else {
 		fetched, err := fetchSource(ctx, blobUrl, services.Settings().GetMaxUploadSizeBytes())

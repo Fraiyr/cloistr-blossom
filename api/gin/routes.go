@@ -29,6 +29,9 @@ func SetupRoutes(
 		log.Fatal("configure client IP", zap.Error(err))
 	}
 
+	// First, so every later middleware's error answers are covered too.
+	r.Use(noStoreOnError())
+
 	// Access logging, with the media mirror's fetch route excluded.
 	//
 	// THIS EXCLUSION IS PART OF THE FEATURE, not a tuning choice. ginzap logs
