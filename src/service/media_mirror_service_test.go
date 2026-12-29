@@ -490,8 +490,6 @@ func TestMirrorEvictsToLowWaterMark(t *testing.T) {
 
 	const entries = 10
 	svc, queries := newMirrorHarness(t, func(c *core.MediaMirrorConfig) {
-		// Cap at roughly half of what we are about to store.
-		c.CacheMaxBytes = int64(len(body)) * entries / 2
 		c.CacheLowWaterPercent = 50
 	})
 
@@ -500,6 +498,10 @@ func TestMirrorEvictsToLowWaterMark(t *testing.T) {
 			t.Fatalf("fetch %d: %v", i, err)
 		}
 	}
+	// Lower the cap to roughly half of what is stored only now: with it set
+	// from the start, the eviction that runs after each insert would keep the
+	// cache under it and this pass would have nothing to do.
+	svc.config.CacheMaxBytes = int64(len(body)) * entries / 2
 
 	before, err := queries.SumMirroredMediaSize(context.Background())
 	if err != nil {

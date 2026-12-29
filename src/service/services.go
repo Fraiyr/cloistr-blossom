@@ -614,6 +614,9 @@ func mediaMirrorConfigFromYAML(conf *config.Config) core.MediaMirrorConfig {
 	if m.MaxSignBatch > 0 {
 		cfg.MaxSignBatch = m.MaxSignBatch
 	}
+	if m.MaxFetchesPerMinute > 0 {
+		cfg.MaxFetchesPerMinute = m.MaxFetchesPerMinute
+	}
 	if m.CacheMaxBytes > 0 {
 		cfg.CacheMaxBytes = m.CacheMaxBytes
 	}

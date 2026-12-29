@@ -121,6 +121,7 @@ debugging it learns nothing.
 |--------|------|---------|---------------|
 | 415 | `MIRROR_REFUSED` | We fetched and said no (too large, wrong type, too many pixels, blocked address) | Show a "not available" placeholder. **Permanent** — do not retry |
 | 502 | `MIRROR_UNREACHABLE` | The remote host did not answer (DNS, timeout, HTTP error) | **Transient** — retry after `Retry-After` |
+| 503 | `MIRROR_BUSY` | The server has started its limit of new remote fetches this minute (`max_fetches_per_minute`); never cached | **Transient** — retry the same link after `Retry-After` (60s) |
 | 403 | `MIRROR_UNSIGNED` | Link is not ours, or expired | Re-sign; do not retry the same link |
 | 501 | `MIRROR_DISABLED` | Mirroring is off on this server | Fall back to not rendering custom emoji |
 

@@ -71,8 +71,29 @@ type mediaMirrorService struct {
 	// bytes and each concluding it had not freed enough.
 	evictMu sync.Mutex
 
+	// fetchMu guards the server-wide fetch budget: fetchWindow is the start
+	// of the current minute, fetchCount the fetches started in it.
+	fetchMu     sync.Mutex
+	fetchWindow time.Time
+	fetchCount  int
+
+	// now is time.Now, replaceable in tests.
+	now func() time.Time
+
 	stopCh   chan struct{}
 	stopOnce sync.Once
+}
+
+// supportedMirrorTypes are the only types the mirror can serve: raster images
+// whose headers image.DecodeConfig can read for the dimension check. SVG is
+// deliberately absent. It is a document that can carry script and remote
+// references, and it has no header to read dimensions from, so there is no
+// configuration in which mirroring it is safe.
+var supportedMirrorTypes = map[string]bool{
+	"image/png":  true,
+	"image/jpeg": true,
+	"image/gif":  true,
+	"image/webp": true,
 }
 
 type inflightFetch struct {
@@ -99,11 +120,19 @@ func NewMediaMirrorService(
 		config:   config,
 		log:      log,
 		inflight: make(map[string]*inflightFetch),
+		now:      time.Now,
 		stopCh:   make(chan struct{}),
 	}
 
 	if !config.Enabled {
 		return s, nil
+	}
+
+	for _, mime := range config.AllowedMimeTypes {
+		if !supportedMirrorTypes[strings.ToLower(strings.TrimSpace(mime))] {
+			return nil, fmt.Errorf("media mirror allowed_mime_types: %q is not a raster image type the mirror can check "+
+				"(supported: image/png, image/jpeg, image/gif, image/webp)", mime)
+		}
 	}
 
 	signer, err := urlsign.NewSigner(config.SigningKey, config.SignatureTTL)
@@ -350,6 +379,13 @@ func (s *mediaMirrorService) fetchOnce(ctx context.Context, key, canonical strin
 			return nil, ctx.Err()
 		}
 	}
+	// Only a fetch that will actually go out spends the budget; waiters on
+	// an in-flight fetch above share its result for free.
+	if !s.takeFetchBudget() {
+		s.inflightMu.Unlock()
+		metrics.MirrorRequests.WithLabelValues("busy").Inc()
+		return nil, core.NewMirrorError(core.MirrorStatusUnreachable, core.MirrorReasonBusy, "")
+	}
 	f := &inflightFetch{done: make(chan struct{})}
 	s.inflight[key] = f
 	s.inflightMu.Unlock()
@@ -370,6 +406,27 @@ func (s *mediaMirrorService) fetchOnce(ctx context.Context, key, canonical strin
 	s.inflightMu.Unlock()
 
 	return f.result, f.err
+}
+
+// takeFetchBudget reports whether another remote fetch may start in the
+// current minute, and counts it if so. A fixed one-minute window is enough
+// here: the point is a ceiling on outbound work, not smooth pacing.
+func (s *mediaMirrorService) takeFetchBudget() bool {
+	if s.config.MaxFetchesPerMinute <= 0 {
+		return true
+	}
+	now := s.now()
+	s.fetchMu.Lock()
+	defer s.fetchMu.Unlock()
+	if now.Sub(s.fetchWindow) >= time.Minute || now.Before(s.fetchWindow) {
+		s.fetchWindow = now
+		s.fetchCount = 0
+	}
+	if s.fetchCount >= s.config.MaxFetchesPerMinute {
+		return false
+	}
+	s.fetchCount++
+	return true
 }
 
 // fetchAndStore performs the outbound request, validates the content, stores
@@ -418,7 +475,29 @@ func (s *mediaMirrorService) fetchAndStore(ctx context.Context, key, canonical s
 
 	metrics.MirrorRequests.WithLabelValues("miss").Inc()
 	metrics.MirrorBytes.Add(float64(media.Size))
+	s.evictIfOverCap(ctx)
 	return media, nil
+}
+
+// evictIfOverCap runs an eviction pass straight away when a new entry has
+// pushed the cache over its cap, instead of leaving it over until the next
+// timed pass. If a pass is already running it does nothing: that pass will
+// see the new entry.
+func (s *mediaMirrorService) evictIfOverCap(ctx context.Context) {
+	if s.config.CacheMaxBytes <= 0 {
+		return
+	}
+	total, err := s.queries.SumMirroredMediaSize(ctx)
+	if err != nil || total <= s.config.CacheMaxBytes {
+		return
+	}
+	if !s.evictMu.TryLock() {
+		return
+	}
+	defer s.evictMu.Unlock()
+	if _, err := s.evictLocked(ctx); err != nil {
+		s.log.Warn("media mirror: eviction after insert failed", zap.Error(err))
+	}
 }
 
 // doFetch is the outbound request and every content check, in the order that
@@ -600,7 +679,11 @@ func (s *mediaMirrorService) Evict(ctx context.Context) (*core.MirrorEvictResult
 
 	s.evictMu.Lock()
 	defer s.evictMu.Unlock()
+	return s.evictLocked(ctx)
+}
 
+// evictLocked is Evict's body; the caller holds evictMu.
+func (s *mediaMirrorService) evictLocked(ctx context.Context) (*core.MirrorEvictResult, error) {
 	s.expireFailures(ctx)
 
 	before, err := s.queries.SumMirroredMediaSize(ctx)
