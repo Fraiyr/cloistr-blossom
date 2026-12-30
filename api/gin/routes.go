@@ -93,8 +93,8 @@ func SetupRoutes(
 	// Server capabilities endpoint for client discovery
 	r.GET("/.well-known/blossom", getServerCapabilities(services, conf, adminPubkey))
 
-	// Prometheus metrics endpoint
-	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
+	// Prometheus metrics endpoint, for the cluster's own scraper only
+	r.GET("/metrics", refuseProxied, gin.WrapH(promhttp.Handler()))
 
 	// Build identity for deploy proofs (commit, ref, pipeline, builtAt)
 	mountVersion(r)
