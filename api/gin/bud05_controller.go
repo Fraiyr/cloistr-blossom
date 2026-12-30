@@ -83,6 +83,23 @@ func uploadMedia(
 			return
 		}
 
+		// The processed file gets a new hash, so the save's own removed check
+		// would never match a file removed as uploaded. Check the original
+		// first; unknown is not "allowed".
+		originalHash := sha256.Sum256(bodyBytes)
+		originalHashStr := hex.EncodeToString(originalHash[:])
+		if moderation := services.Moderation(); moderation != nil {
+			removed, err := moderation.IsHashRemoved(ctx.Request.Context(), originalHashStr)
+			if err != nil {
+				abortLookupUnavailable(ctx)
+				return
+			}
+			if removed {
+				clerrors.Forbidden(clerrors.CodeAccessDenied, core.ErrHashRemoved.Error()).Abort(ctx)
+				return
+			}
+		}
+
 		// Parse processing options from query parameters
 		opts := parseMediaOptions(ctx)
 
@@ -117,9 +134,6 @@ func uploadMedia(
 			}
 		}
 
-		// Calculate hash of original for verification
-		originalHash := sha256.Sum256(bodyBytes)
-		originalHashStr := hex.EncodeToString(originalHash[:])
 
 		// Check if x tag matches (if provided in auth)
 		if xTag := ctx.GetString("x"); xTag != "" && xTag != originalHashStr {

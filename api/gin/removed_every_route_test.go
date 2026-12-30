@@ -109,3 +109,47 @@ func TestThumbnail_FailedLookupIsNotNotFound(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.NotEmpty(t, w.Header().Get("Retry-After"))
 }
+
+// removedOriginal puts one original hash on the removed list, or fails the
+// lookup when err is set.
+type removedOriginal struct {
+	notBlocked
+	hash string
+	err  error
+}
+
+func (m removedOriginal) IsHashRemoved(_ context.Context, hash string) (bool, error) {
+	return hash == m.hash, m.err
+}
+
+type removedOriginalMedia struct {
+	mediaTestServices
+	moderation removedOriginal
+}
+
+func (s removedOriginalMedia) Moderation() core.ModerationService { return s.moderation }
+
+// Processing gives the stored file a new hash, so the save's own check
+// cannot catch an original that was removed as uploaded.
+func TestMediaUpload_RefusesRemovedOriginal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	sum := sha256.Sum256(pngBytes)
+	original := hex.EncodeToString(sum[:])
+	serve := func(m removedOriginal) (*httptest.ResponseRecorder, *recordingBlobs) {
+		blobs := &recordingBlobs{}
+		svc := removedOriginalMedia{mediaTestServices{acr: &recordingACR{}, blobs: blobs}, m}
+		r := gin.New()
+		r.PUT("/media", func(c *gin.Context) { c.Set("pk", "0000000000000000000000000000000000000000000000000000000000000001") }, uploadMedia(svc, "http://localhost"))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/media", bytes.NewReader(pngBytes)))
+		return w, blobs
+	}
+
+	w, blobs := serve(removedOriginal{hash: original})
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Empty(t, blobs.dedupSaves)
+
+	w, blobs = serve(removedOriginal{err: errors.New("database down")})
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, "unknown is not allowed")
+	assert.Empty(t, blobs.dedupSaves)
+}

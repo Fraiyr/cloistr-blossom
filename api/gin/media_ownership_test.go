@@ -85,6 +85,7 @@ func (okQuota) IncrementUsage(context.Context, string, int64) error { return nil
 type notBlocked struct{ core.ModerationService }
 
 func (notBlocked) IsBlocked(context.Context, string) (bool, error) { return false, nil }
+func (notBlocked) IsHashRemoved(context.Context, string) (bool, error) { return false, nil }
 
 func serveMedia(t *testing.T, svc mediaTestServices, pubkey string) *httptest.ResponseRecorder {
 	t.Helper()
