@@ -705,10 +705,10 @@ func (h *TusHandler) finalizeUpload(ctx *gin.Context, uploadID string, info *cor
 		_ = h.quotaService.IncrementUsage(ctx, info.Pubkey, int64(len(data)))
 	}
 
-	// Clean up temp files
-	go func() {
-		_ = h.deleteUpload(uploadID)
-	}()
+	// Remove the parts before answering: left to run on its own, a stopping
+	// server would not wait for it. What fails here, the hourly sweep of
+	// abandoned uploads removes.
+	_ = h.deleteUpload(uploadID)
 
 	return blob, nil
 }
@@ -716,7 +716,9 @@ func (h *TusHandler) finalizeUpload(ctx *gin.Context, uploadID string, info *cor
 // deleteUpload removes an upload and its bytes. It does not use the request
 // context, so a client hanging up cannot leave half an upload behind.
 func (h *TusHandler) deleteUpload(uploadID string) error {
-	return h.store.Delete(context.Background(), uploadID)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return h.store.Delete(ctx, uploadID)
 }
 
 // RegisterTusRoutes registers tus protocol routes.
