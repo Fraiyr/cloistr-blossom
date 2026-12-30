@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/db"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/encryption"
@@ -107,12 +108,19 @@ func BackfillObjects(ctx context.Context, database *sql.DB, store storage.Storag
 	return report, nil
 }
 
+// backfillFileTimeout bounds one file, so that an object store that hangs never
+// holds its row (and an owner's delete) for long. The file is counted as an
+// error; run again.
+var backfillFileTimeout = time.Minute
+
 // rowReader is a database or a transaction.
 type rowReader interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 func backfillOne(ctx context.Context, database *sql.DB, store storage.StorageBackend, enc *encryption.Encryptor, apply bool, hash string, report *ObjectBackfillReport) {
+	ctx, cancel := context.WithTimeout(ctx, backfillFileTimeout)
+	defer cancel()
 	var from rowReader = database
 	if apply {
 		tx, err := database.BeginTx(ctx, nil)

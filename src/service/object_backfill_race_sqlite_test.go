@@ -105,3 +105,23 @@ func TestBackfill_FileReplacedDuringTheCopyKeepsItsNewObject(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, data, got.Blob)
 }
+
+type hangingStore struct{ storage.StorageBackend }
+
+func (hangingStore) Put(ctx context.Context, _ string, _ io.Reader, _ int64) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestBackfill_HangingStoreLetsGoOfTheRow(t *testing.T) {
+	defer func(d time.Duration) { backfillFileTimeout = d }(backfillFileTimeout)
+	backfillFileTimeout = 100 * time.Millisecond
+	e := newBackfillEnv(t)
+	hash := e.dbOnly(t, []byte("the store hangs"), core.EncryptionModeNone)
+	r, err := BackfillObjects(context.Background(), e.database, hangingStore{e.store}, e.enc, true)
+	require.NoError(t, err)
+	require.Len(t, r.Errors, 1)
+	require.Zero(t, r.Copied)
+	_, err = e.plain.DeleteReference(context.Background(), rmAlice, hash)
+	require.NoError(t, err, "the owner can delete right away")
+}
