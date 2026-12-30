@@ -14,7 +14,9 @@ CREATE TABLE IF NOT EXISTS blobs
     encryption_nonce TEXT,
     original_size   BIGINT,
     ref_count       INTEGER NOT NULL DEFAULT 1,
-    expires_at      BIGINT
+    expires_at      BIGINT,
+    shown_created   BIGINT,
+    shown_type      TEXT
 );
 
 CREATE TABLE IF NOT EXISTS mime_types
@@ -47,7 +49,11 @@ CREATE TABLE IF NOT EXISTS reports
     action_taken    TEXT,
     reviewed_by     TEXT,
     created_at      BIGINT NOT NULL,
-    reviewed_at     BIGINT
+    reviewed_at     BIGINT,
+    uploader_pubkey TEXT,
+    uploaded_at     BIGINT,
+    blob_size       BIGINT,
+    blob_type       TEXT
 );
 
 CREATE TABLE IF NOT EXISTS blocklist
@@ -63,6 +69,7 @@ CREATE TABLE IF NOT EXISTS blob_references
     pubkey  TEXT NOT NULL,
     hash    TEXT NOT NULL REFERENCES blobs(hash) ON DELETE CASCADE,
     created BIGINT NOT NULL,
+    deleted_at BIGINT,
     PRIMARY KEY (pubkey, hash)
 );
 
@@ -259,4 +266,18 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
 CREATE TABLE IF NOT EXISTS admin_token_key (
     id  INTEGER PRIMARY KEY CHECK (id = 1),
     key TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS media_derivations (
+    original_hash  TEXT NOT NULL,
+    processed_hash TEXT NOT NULL,
+    created_at     BIGINT NOT NULL,
+    PRIMARY KEY (original_hash, processed_hash)
+);
+
+CREATE TABLE IF NOT EXISTS taken_back_deletions (
+    hash          TEXT NOT NULL,
+    pubkey        TEXT NOT NULL,
+    deleted_at    BIGINT NOT NULL,
+    taken_back_at BIGINT NOT NULL
 );

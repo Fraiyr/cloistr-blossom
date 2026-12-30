@@ -1,6 +1,8 @@
 package gin
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"time"
 )
@@ -19,4 +21,34 @@ func NewHTTPServer(addr string, handler http.Handler) *http.Server {
 		WriteTimeout:      30 * time.Minute,
 		IdleTimeout:       2 * time.Minute,
 	}
+}
+
+// shutdownGrace is how long running requests get to finish once the process is
+// told to stop. The pod's termination grace period must cover it plus the
+// preStop pause before it (cloistr-config: 30 s + 25 s, within 75 s).
+const shutdownGrace = 25 * time.Second
+
+// ServeUntil serves on ln until ctx ends, then stops accepting connections and
+// waits up to grace for running requests. Without it every deploy cuts uploads
+// off midway.
+func ServeUntil(ctx context.Context, srv *http.Server, ln net.Listener, grace time.Duration) error {
+	stopped := make(chan error, 1)
+	go func() { stopped <- srv.Serve(ln) }()
+	select {
+	case err := <-stopped:
+		return err
+	case <-ctx.Done():
+	}
+	graceCtx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	return srv.Shutdown(graceCtx)
+}
+
+// ListenAndServeUntil listens on srv.Addr and serves until ctx ends.
+func ListenAndServeUntil(ctx context.Context, srv *http.Server) error {
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return err
+	}
+	return ServeUntil(ctx, srv, ln, shutdownGrace)
 }

@@ -69,6 +69,8 @@ type PostgresConfig struct {
 	Password string `yaml:"password"`
 	Database string `yaml:"database"`
 	SSLMode  string `yaml:"ssl_mode"`
+	// MaxOpenConns limits connections per process; 0 means 5.
+	MaxOpenConns int `yaml:"max_open_conns"`
 }
 
 // QuotaConfig defines storage quota settings.
@@ -209,6 +211,26 @@ type UploadLimitsConfig struct {
 // third-party images). Durations are strings here and parsed in the service
 // layer, matching the rest of this file.
 //
+// ModerationConfig holds choices about reported files.
+type ModerationConfig struct {
+	// HideReportedCSAM hides a file from everyone as soon as a csam report
+	// about it is filed. Off by default: anybody can file a report, without
+	// signing in, so with this on a stranger can hide any file until a person
+	// has looked.
+	//
+	// NOT READY to be turned on. Two things are missing: (1) an owner's delete
+	// while the file is hidden this way answers "not found" and is not noted;
+	// (2) uploading the file again answers that it was removed, which tells the
+	// uploader about the report.
+	HideReportedCSAM bool `yaml:"hide_reported_csam"`
+	// UndecidedReportDays: a file its owner has deleted is kept while a csam
+	// report about it is undecided. 0, the default, keeps it until a person
+	// decides. A number carries the delete out after that many days although
+	// nobody looked, which may destroy evidence: only the operator sets it,
+	// after legal advice.
+	UndecidedReportDays int `yaml:"undecided_report_days"`
+}
+
 // The mirror exists so clients never contact third-party image hosts directly.
 // It is OFF by default: it makes outbound requests on behalf of callers, which
 // is not a behaviour to acquire silently on an upgrade.
@@ -458,6 +480,7 @@ type Config struct {
 	GC            GCConfig            `yaml:"gc"`
 	UploadLimits  UploadLimitsConfig  `yaml:"upload_limits"`
 	MediaMirror   MediaMirrorConfig   `yaml:"media_mirror"`
+	Moderation    ModerationConfig    `yaml:"moderation"`
 }
 
 func NewConfig(path string) (*Config, error) {

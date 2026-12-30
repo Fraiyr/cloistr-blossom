@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -445,6 +446,10 @@ func (s *aiModerationService) ReviewQuarantinedBlob(ctx context.Context, hash st
 				reason = fmt.Sprintf("AI moderation: %s (%.0f%% confidence)",
 					qb.ScanResult.Detections[0].Category,
 					qb.ScanResult.Detections[0].Confidence)
+				if isCSAM(qb.ScanResult.Detections) {
+					// Keeps the file until a person has decided on the report.
+					s.reportCSAM(ctx, hash, qb.ScanResult.Detections)
+				}
 			}
 			_ = s.moderation.AddRemovedBlob(ctx, hash, reason, reviewerPubkey, 0)
 		}
@@ -600,7 +605,13 @@ func (s *aiModerationService) processQueueItem(ctx context.Context, item *core.S
 	// Handle result
 	switch result.RecommendedAction {
 	case core.ScanActionBlock:
-		if s.moderation != nil {
+		// "blocklist" means the hash was already on the removed list, with the
+		// reason it was put there for; the scan itself found nothing.
+		if s.moderation != nil && result.Provider != "blocklist" && isCSAM(result.Detections) {
+			// A match is a suspicion: a person decides on the report. Until
+			// then nothing about the file can be deleted.
+			s.reportCSAM(ctx, item.Hash, result.Detections)
+		} else if s.moderation != nil && result.Provider != "blocklist" {
 			reason := "AI moderation: auto-blocked"
 			if len(result.Detections) > 0 {
 				reason = fmt.Sprintf("AI moderation: %s (%.0f%%)",
@@ -627,6 +638,18 @@ func (s *aiModerationService) processQueueItem(ctx context.Context, item *core.S
 
 	// Clean up queue item
 	s.queueItems.Delete(item.ID)
+}
+
+func isCSAM(detections []core.ContentDetection) bool {
+	return slices.ContainsFunc(detections, func(d core.ContentDetection) bool { return core.IsCriticalCategory(d.Category) })
+}
+
+// reportCSAM files a report for a scan match.
+func (s *aiModerationService) reportCSAM(ctx context.Context, hash string, detections []core.ContentDetection) {
+	details := fmt.Sprintf("Automatic scan match: %v", detections)
+	if _, err := s.moderation.CreateReport(ctx, "system", hash, "", core.ReportReasonCSAM, details); err != nil {
+		s.log.Error("could not file a report for a scan match", zap.Error(err))
+	}
 }
 
 // Stop stops the workers.

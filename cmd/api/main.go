@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"log"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	_ "github.com/lib/pq"
@@ -56,6 +59,8 @@ func main() {
 		Password: conf.Database.Postgres.Password,
 		Database: conf.Database.Postgres.Database,
 		SSLMode:  conf.Database.Postgres.SSLMode,
+
+		MaxOpenConns: conf.Database.Postgres.MaxOpenConns,
 	}
 
 	// For SQLite, use the path as DSN
@@ -102,9 +107,14 @@ func main() {
 		appCache,
 		logger,
 	)
-	if err := ginApi.NewHTTPServer(conf.ApiAddr, api).ListenAndServe(); err != nil {
+	// A deploy sends SIGTERM: let running uploads finish instead of cutting
+	// them off. ctx, which the workers use, ends only after that.
+	stop, stopNotify := signal.NotifyContext(ctx, syscall.SIGTERM, os.Interrupt)
+	defer stopNotify()
+	if err := ginApi.ListenAndServeUntil(stop, ginApi.NewHTTPServer(conf.ApiAddr, api)); err != nil {
 		logger.Fatal("http server stopped", zap.Error(err))
 	}
+	logger.Info("http server stopped after running requests finished")
 }
 
 // updateMetricsPeriodically updates Prometheus gauges with current stats
@@ -126,6 +136,9 @@ func updateMetricsPeriodically(ctx context.Context, services core.Services) {
 }
 
 func updateMetrics(ctx context.Context, services core.Services) {
+	// A failure shows as an old refresh time, which has its own alert.
+	_ = services.Moderation().RefreshReportMetrics(ctx)
+
 	stats, err := services.Stats().Get(ctx)
 	if err != nil {
 		return

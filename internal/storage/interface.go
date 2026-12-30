@@ -42,6 +42,14 @@ type StorageBackend interface {
 	Size(ctx context.Context, hash string) (int64, error)
 }
 
+// PrefixDeleter is an optional interface for removing everything stored under
+// a prefix, such as the parts of a converted video ("hls/<hash>/").
+type PrefixDeleter interface {
+	// DeletePrefix removes every object whose key starts with prefix, which
+	// must end in a slash. Nothing stored there is not an error.
+	DeletePrefix(ctx context.Context, prefix string) error
+}
+
 // PresignedURLProvider is an optional interface that storage backends can implement
 // to support direct access via presigned URLs (for CDN integration).
 type PresignedURLProvider interface {

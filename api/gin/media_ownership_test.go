@@ -64,6 +64,8 @@ type recordingBlobs struct {
 	dedupSaves []string
 }
 
+func (*recordingBlobs) RecordDerivation(context.Context, string, string) error { return nil }
+
 func (b *recordingBlobs) SaveWithDedup(_ context.Context, pubkey, sha256, url string, size int64, mimeType string, _ []byte, created int64, mode core.EncryptionMode) (*core.Blob, bool, error) {
 	b.dedupSaves = append(b.dedupSaves, pubkey)
 	return &core.Blob{Pubkey: pubkey, Sha256: sha256, Url: url, Size: size, Type: mimeType, Uploaded: created, EncryptionMode: mode}, true, nil

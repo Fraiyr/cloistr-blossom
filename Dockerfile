@@ -19,7 +19,8 @@ ARG CI_PIPELINE_ID
 COPY . .
 RUN LDF=$(go run git.aegis-hq.xyz/coldforge/cloistr-common/buildinfo/ldflags -require) && \
     CGO_ENABLED=1 go build -ldflags "-w -s $LDF" -o ./bin/blossom ./cmd/api/main.go && \
-    CGO_ENABLED=1 go build -ldflags "-w -s $LDF" -o ./bin/blossom-rewrap-keys ./cmd/rewrap-keys
+    CGO_ENABLED=1 go build -ldflags "-w -s $LDF" -o ./bin/blossom-rewrap-keys ./cmd/rewrap-keys && \
+    CGO_ENABLED=1 go build -ldflags "-w -s $LDF" -o ./bin/blossom-copy-db-objects ./cmd/copy-db-objects
 
 # Runtime image - need glibc for CGO
 FROM debian:bookworm-slim
@@ -27,6 +28,7 @@ RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/
 
 COPY --from=builder /go/src/app/bin/blossom /usr/local/bin/blossom
 COPY --from=builder /go/src/app/bin/blossom-rewrap-keys /usr/local/bin/blossom-rewrap-keys
+COPY --from=builder /go/src/app/bin/blossom-copy-db-objects /usr/local/bin/blossom-copy-db-objects
 COPY --from=builder /go/src/app/db/migrations /app/db/migrations
 
 # Create data directories

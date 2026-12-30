@@ -187,8 +187,18 @@ func getBlob(
 			return
 		}
 
-		// Check cache for processed variants
+		// Check cache for processed variants, which are served only while the
+		// file itself is: a deleted file must not live on in the cache.
+		exists := false
 		if needsProcessing {
+			var err error
+			if exists, err = services.Blob().Exists(ctx.Request.Context(), hash); err != nil {
+				metrics.DownloadsTotal.WithLabelValues("error").Inc()
+				abortLookupUnavailable(ctx)
+				return
+			}
+		}
+		if exists {
 			cacheKey := variantCacheKey(hash, opts)
 			if cached, ok := services.Cache().Get(ctx.Request.Context(), cacheKey); ok {
 				contentType := media.FormatToContentType(opts.Format)

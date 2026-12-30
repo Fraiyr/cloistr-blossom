@@ -93,8 +93,8 @@ func SetupRoutes(
 	// Server capabilities endpoint for client discovery
 	r.GET("/.well-known/blossom", getServerCapabilities(services, conf, adminPubkey))
 
-	// Prometheus metrics endpoint
-	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
+	// Prometheus metrics endpoint, for the cluster's own scraper only
+	r.GET("/metrics", refuseProxied, gin.WrapH(promhttp.Handler()))
 
 	// Build identity for deploy proofs (commit, ref, pipeline, builtAt)
 	mountVersion(r)
@@ -160,9 +160,18 @@ func SetupRoutes(
 	mediaHandlers = append(mediaHandlers, uploadMedia(services, cdnBaseUrl))
 	r.PUT("/media", mediaHandlers...)
 
+	// Everything served for a file, its thumbnails, streams, subtitles and
+	// torrents included, is refused once its hash is on the removed list. Some
+	// of these answer from a cache or the object store and would never reach
+	// the database check. DELETE /:hash has its own: the owner of a removed
+	// file gets the same 404 as for any missing one.
+	refuseRemoved := refuseRemovedHash(services)
+	refuseMissing := refuseMissingFile(services)
+
 	// Thumbnail generation endpoint
 	r.GET(
 		"/:hash/thumb",
+		refuseMissing,
 		getThumbnail(services),
 	)
 
@@ -170,32 +179,39 @@ func SetupRoutes(
 	r.POST(
 		"/:hash/transcode",
 		nostrAuthMiddleware("upload", log),
+		refuseRemoved,
 		startTranscode(services),
 	)
 	r.GET(
 		"/:hash/transcode",
+		refuseMissing,
 		getTranscodeStatus(services),
 	)
 	r.GET(
 		"/:hash/hls/master.m3u8",
+		refuseMissing,
 		getHLSMasterPlaylist(services, cdnBaseUrl),
 	)
 	r.GET(
 		"/:hash/hls/:quality/stream.m3u8",
+		refuseMissing,
 		getHLSVariantPlaylist(services, cdnBaseUrl),
 	)
 	r.GET(
 		"/:hash/hls/:quality/:segment",
+		refuseMissing,
 		getHLSSegment(services),
 	)
 
 	// DASH streaming endpoints
 	r.GET(
 		"/:hash/dash/manifest.mpd",
+		refuseMissing,
 		getDASHManifest(services, cdnBaseUrl),
 	)
 	r.GET(
 		"/:hash/dash/:segment",
+		refuseMissing,
 		getDASHSegment(services),
 	)
 
@@ -203,15 +219,18 @@ func SetupRoutes(
 	r.POST(
 		"/:hash/pin",
 		nostrAuthMiddleware("upload", log),
+		refuseRemoved,
 		pinBlob(services),
 	)
 	r.DELETE(
 		"/:hash/pin",
 		nostrAuthMiddleware("delete", log),
+		refuseRemoved,
 		unpinBlob(services),
 	)
 	r.GET(
 		"/:hash/pin",
+		refuseRemoved,
 		getPinStatus(services),
 	)
 	r.GET(
@@ -223,19 +242,23 @@ func SetupRoutes(
 	r.PUT(
 		"/:hash/subtitles/:lang",
 		nostrAuthMiddleware("upload", log),
+		refuseRemoved,
 		addSubtitle(services),
 	)
 	r.GET(
 		"/:hash/subtitles/:lang",
+		refuseMissing,
 		getSubtitle(services),
 	)
 	r.GET(
 		"/:hash/subtitles",
+		refuseMissing,
 		listSubtitles(services),
 	)
 	r.DELETE(
 		"/:hash/subtitles/:lang",
 		nostrAuthMiddleware("delete", log),
+		refuseRemoved,
 		deleteSubtitle(services),
 	)
 
@@ -243,15 +266,18 @@ func SetupRoutes(
 	r.POST(
 		"/:hash/torrent",
 		nostrAuthMiddleware("upload", log),
+		refuseRemoved,
 		generateTorrent(services, cdnBaseUrl),
 	)
 	r.GET(
 		"/:hash/torrent",
+		refuseMissing,
 		getTorrent(services),
 	)
 	r.DELETE(
 		"/:hash/torrent",
 		nostrAuthMiddleware("delete", log),
+		refuseRemoved,
 		deleteTorrent(services),
 	)
 
@@ -263,10 +289,12 @@ func SetupRoutes(
 
 	r.GET(
 		"/:hash",
+		refuseRemoved,
 		getBlob(services),
 	)
 	r.HEAD(
 		"/:hash",
+		refuseRemoved,
 		hasBlob(services),
 	)
 

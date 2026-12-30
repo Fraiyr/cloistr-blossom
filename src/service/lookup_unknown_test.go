@@ -111,7 +111,7 @@ func TestActionReportRemoved(t *testing.T) {
 			report, err := mod.CreateReport(ctx, rmBob, rmHash, "", core.ReportReasonAbuse, "")
 			require.NoError(t, err)
 
-			err = mod.ActionReport(ctx, report.ID, core.ReportActionRemoved, rmBob)
+			_, err = mod.ActionReport(ctx, report.ID, core.ReportActionRemoved, rmBob)
 			if tc.wantErr {
 				require.Error(t, err)
 			} else {
@@ -126,4 +126,12 @@ func TestActionReportRemoved(t *testing.T) {
 			assert.True(t, removed, "the hash goes on the removed list first, so no route can store it again")
 		})
 	}
+}
+
+func (u unavailableLookups) GetStoredDescriptor(ctx context.Context, hash string) (*core.Blob, error) {
+	return u.GetDescriptor(ctx, hash)
+}
+
+func (b *reportBlobs) GetStoredDescriptor(ctx context.Context, hash string) (*core.Blob, error) {
+	return b.GetDescriptor(ctx, hash)
 }

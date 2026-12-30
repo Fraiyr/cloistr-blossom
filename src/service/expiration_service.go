@@ -190,14 +190,31 @@ func (s *expirationService) cleanupExpiredLocked(ctx context.Context) (int, erro
 
 		// Remove the database record first so an expired blob never re-surfaces
 		// even if the storage delete fails (it is retried next run otherwise).
-		if err := s.queries.DeleteBlobFromHash(ctx, blob.Hash); err != nil {
+		rows, err := s.queries.DeleteBlobFromHash(ctx, blob.Hash)
+		if err != nil {
 			s.log.Warn("failed to delete expired blob record",
 				zap.String("hash", blob.Hash),
 				zap.Error(err))
 			continue
 		}
+		if rows == 0 {
+			// Evidence, or deleted by someone else since the listing: not ours
+			// to remove from storage. With a csam report open the file expires
+			// like any other for everyone who can see it, and is kept.
+			hidden, err := s.queries.HideReportedBlobReferences(ctx, db.HideReportedBlobReferencesParams{
+				Hash:      blob.Hash,
+				DeletedAt: sql.NullInt64{Int64: time.Now().Unix(), Valid: true},
+			})
+			if err != nil {
+				s.log.Warn("failed to hide expired blob", zap.String("hash", blob.Hash), zap.Error(err))
+			}
+			for _, o := range hidden {
+				freedByOwner[o] += blob.Size
+			}
+			continue
+		}
 
-		if err := s.storage.Delete(ctx, blob.Hash); err != nil {
+		if err := removeObject(ctx, s.rawDB, s.queries, s.storage, blob.Hash); err != nil {
 			s.log.Warn("failed to delete expired blob from storage",
 				zap.String("hash", blob.Hash),
 				zap.Error(err))

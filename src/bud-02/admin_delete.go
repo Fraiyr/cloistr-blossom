@@ -34,7 +34,19 @@ type AdminDeleteResult struct {
 func AdminDeleteBlob(ctx context.Context, services core.Services, hash string, dryRun bool) (*AdminDeleteResult, error) {
 	blobs := services.Blob()
 
-	desc, err := blobs.GetDescriptor(ctx, hash)
+	// Evidence stays: preserved, or named in a csam report nobody has dismissed.
+	// Said up front, in the dry run too.
+	if moderation := services.Moderation(); moderation != nil {
+		preserved, err := moderation.IsEvidence(ctx, hash)
+		if err != nil {
+			return nil, fmt.Errorf("check reports: %w", err)
+		}
+		if preserved {
+			return nil, core.ErrBlobPreserved
+		}
+	}
+
+	desc, err := blobs.GetStoredDescriptor(ctx, hash)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && desc == nil) {
 		return nil, core.ErrBlobNotFound
 	}
@@ -86,7 +98,7 @@ func AdminDeleteBlob(ctx context.Context, services core.Services, hash string, d
 	if len(remaining) > 0 {
 		return res, nil
 	}
-	_, err = blobs.GetDescriptor(ctx, hash)
+	_, err = blobs.GetStoredDescriptor(ctx, hash)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		res.Deleted = true

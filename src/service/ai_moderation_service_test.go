@@ -191,8 +191,24 @@ func (m *mockModerationService) GetBlocklistCount(ctx context.Context) (int64, e
 
 // ModerationService specific methods
 
-func (m *mockModerationService) ActionReport(ctx context.Context, reportID int32, action core.ReportAction, reviewerPubkey string) error {
-	return m.ReviewReport(ctx, reportID, core.ReportStatusActioned, action, reviewerPubkey)
+func (m *mockModerationService) ActionReport(ctx context.Context, reportID int32, action core.ReportAction, reviewerPubkey string, _ ...string) (*core.ReportOutcome, error) {
+	return &core.ReportOutcome{}, m.ReviewReport(ctx, reportID, core.ReportStatusActioned, action, reviewerPubkey)
+}
+
+func (m *mockModerationService) ReportedBlobOwners(context.Context, int32) ([]string, error) {
+	return nil, nil
+}
+
+func (m *mockModerationService) OwnerDeletions(context.Context, int32) ([]core.OwnerDeletion, error) {
+	return nil, nil
+}
+
+func (m *mockModerationService) RefreshReportMetrics(context.Context) error { return nil }
+
+func (m *mockModerationService) MarkReportCSAM(ctx context.Context, id int32) error { return nil }
+
+func (m *mockModerationService) IsEvidence(ctx context.Context, hash string) (bool, error) {
+	return m.removedHashes[hash] == string(core.ReportReasonCSAM), nil
 }
 
 func (m *mockModerationService) IsHashRemoved(ctx context.Context, hash string) (bool, error) {

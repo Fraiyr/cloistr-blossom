@@ -25,7 +25,7 @@ type adminDeleteBlobMock struct {
 	gone          map[string]bool // owners whose reference is already gone
 }
 
-func (m *adminDeleteBlobMock) GetDescriptor(_ context.Context, _ string) (*core.Blob, error) {
+func (m *adminDeleteBlobMock) GetStoredDescriptor(_ context.Context, _ string) (*core.Blob, error) {
 	if m.descriptorErr != nil {
 		return nil, m.descriptorErr
 	}
@@ -73,6 +73,7 @@ type adminDeleteServices struct {
 }
 
 func (s adminDeleteServices) Blob() core.BlobStorage   { return s.blob }
+func (s adminDeleteServices) Moderation() core.ModerationService { return nil }
 func (s adminDeleteServices) Quota() core.QuotaService { return s.quota }
 
 const adminDeleteTestHash = "4c2e48bb020b0e6359e25788892f2f09e0c2f06651478c6e3f808f8b79860f49"

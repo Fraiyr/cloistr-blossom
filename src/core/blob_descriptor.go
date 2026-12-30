@@ -111,6 +111,11 @@ type BlobStorage interface {
 	// GetDescriptor returns a blob's metadata without loading its content;
 	// the returned Blob has a nil Blob field.
 	GetDescriptor(ctx context.Context, sha256 string) (*Blob, error)
+	// GetStoredDescriptor is GetDescriptor for moderation and admin removal:
+	// it also finds a stored blob that is not served (one without an owner, or
+	// on the removed list), which every other lookup reports as not found. Never use it to answer a
+	// client.
+	GetStoredDescriptor(ctx context.Context, sha256 string) (*Blob, error)
 	GetFromPubkey(ctx context.Context, pubkey string) ([]*Blob, error)
 	// GetFromPubkeyWithFilter returns blobs for a pubkey with filtering and pagination.
 	GetFromPubkeyWithFilter(ctx context.Context, pubkey string, filter *BlobFilter) (*BlobListResult, error)
@@ -151,6 +156,14 @@ type BlobStorage interface {
 	// the reference, so the caller credits usage exactly once; otherwise it
 	// returns ErrReferenceNotFound (or a database error) and nothing is owed.
 	DeleteReference(ctx context.Context, pubkey string, sha256 string) (bool, error)
+
+	// RecordDerivation notes that processed was made from original, which is
+	// not stored itself.
+	RecordDerivation(ctx context.Context, original, processed string) error
+
+	// CarryOutHeldDeletions finishes deletes that were held back by a csam
+	// report, once no such report is open.
+	CarryOutHeldDeletions(ctx context.Context) (int, error)
 
 	// ListReferenceOwners returns every pubkey holding a reference to a blob.
 	ListReferenceOwners(ctx context.Context, sha256 string) ([]string, error)

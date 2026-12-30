@@ -166,7 +166,12 @@ func New(
 		log.Fatal(err.Error())
 	}
 
-	moderationService, err := NewModerationService(queries, blobService, quotaService, log)
+	if b, ok := blobService.(interface{ setUndecidedReportLimit(time.Duration) }); ok && conf.Moderation.UndecidedReportDays > 0 {
+		b.setUndecidedReportLimit(time.Duration(conf.Moderation.UndecidedReportDays) * 24 * time.Hour)
+		log.Warn("deleted files with an undecided csam report are removed after a limit",
+			zap.Int("days", conf.Moderation.UndecidedReportDays))
+	}
+	moderationService, err := NewModerationService(queries, blobService, quotaService, log, HideReportedCSAM(conf.Moderation.HideReportedCSAM))
 	if err != nil {
 		log.Fatal(err.Error())
 	}
@@ -530,6 +535,8 @@ func (s *services) Init(ctx context.Context) error {
 	// Start the blob expiration cleanup worker. It is a no-op when
 	// expiration.enabled is false (see StartCleanupWorker).
 	s.expiration.StartCleanupWorker(ctx)
+	// Finish deletes that waited for a report.
+	go runHeldDeletions(ctx, s.blobs)
 	// Start the GC reconcile worker. No-op when gc.enabled is false.
 	s.gc.StartWorker(ctx)
 	// Start the media mirror eviction worker. No-op when the mirror is
@@ -648,6 +655,12 @@ func mediaMirrorConfigFromYAML(conf *config.Config) core.MediaMirrorConfig {
 	}
 
 	return cfg
+}
+
+// OpenStorageBackend opens the storage backend the config names, as the
+// server does. For one-off tools.
+func OpenStorageBackend(ctx context.Context, conf *config.Config, log *zap.Logger) (storage.StorageBackend, error) {
+	return initStorageBackend(ctx, conf, log)
 }
 
 // initStorageBackend creates the appropriate storage backend based on config.

@@ -42,9 +42,9 @@ func realBlobsWithRemoved(t *testing.T, removedHash string) core.BlobStorage {
 
 func requireNotStoredAgain(t *testing.T, blobs core.BlobStorage, hash string) {
 	t.Helper()
-	exists, err := blobs.Exists(context.Background(), hash)
-	require.NoError(t, err)
-	require.False(t, exists, "a removed blob must not be stored again")
+	// Not Exists: that hides every removed hash, stored or not.
+	_, err := blobs.GetStoredDescriptor(context.Background(), hash)
+	require.ErrorIs(t, err, core.ErrBlobNotFound, "a removed blob must not be stored again")
 }
 
 func TestTusUpload_RefusesRemovedHash(t *testing.T) {
