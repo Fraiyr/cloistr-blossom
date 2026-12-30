@@ -43,6 +43,9 @@ const (
 	MirrorReasonHTTPStatus       = "http_status"
 	MirrorReasonTransport        = "transport"
 	MirrorReasonStorage          = "storage"
+	// MirrorReasonBusy means the server-wide fetch cap was reached. It is
+	// never cached: the same link will work once the minute rolls over.
+	MirrorReasonBusy = "busy"
 )
 
 // MirrorError carries both halves of a failure: the class (which decides the
@@ -203,6 +206,14 @@ type MediaMirrorConfig struct {
 	// ExtraDeniedCIDRs are additional ranges to refuse.
 	ExtraDeniedCIDRs []string `yaml:"extra_denied_cidrs"`
 
+	// MaxFetchesPerMinute caps how many remote fetches this server process
+	// starts in any one minute, across every caller. The per-IP rate limits
+	// bound one client; this bounds all of them together, so a crowd of
+	// fresh keys and addresses cannot turn the mirror into a bulk downloader.
+	// A request over the cap is answered "try again shortly" and is not
+	// remembered as a failure.
+	MaxFetchesPerMinute int `yaml:"max_fetches_per_minute"`
+
 	// OwnerPubkey owns mirrored blobs in the blob table. Mirrored content
 	// belongs to the server, not to whoever first caused it to be fetched —
 	// attributing it to a user would both misreport their quota and record
@@ -240,6 +251,7 @@ func DefaultMediaMirrorConfig() MediaMirrorConfig {
 		EvictInterval:        10 * time.Minute,
 		NegativeTTL:          15 * time.Minute,
 		RefusedTTL:           24 * time.Hour,
+		MaxFetchesPerMinute:  60,
 		OwnerPubkey:          DefaultMediaMirrorOwnerPubkey,
 	}
 }

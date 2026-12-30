@@ -392,7 +392,9 @@ quota:
 #   max_dimension: 1024
 #
 #   # Types that may be mirrored, matched against the type detected from the
-#   # BYTES -- never the Content-Type the remote host claims.
+#   # BYTES -- never the Content-Type the remote host claims. Only these four
+#   # raster types are accepted here; listing anything else (SVG above all,
+#   # which can carry script) stops the server from starting.
 #   allowed_mime_types:
 #     - image/png
 #     - image/jpeg
@@ -402,6 +404,12 @@ quota:
 #   fetch_timeout: "10s"
 #   max_redirects: 3
 #   max_sign_batch: 256
+#
+#   # Server-wide ceiling on new remote fetches per minute (per process),
+#   # across every caller. Cache hits do not count. Over it, a request gets
+#   # 503 MIRROR_BUSY with Retry-After: 60 and nothing is cached. The per-IP
+#   # rate limits bound one client; this bounds all of them together.
+#   max_fetches_per_minute: 60
 #
 #   # Bounded cache. Potato-grade rule: assume a self-hoster on a Raspberry Pi.
 #   # When the total exceeds cache_max_bytes, least-recently-accessed entries
@@ -421,7 +429,8 @@ quota:
 #   # SSRF protection. Destinations are checked AFTER DNS resolution, at dial
 #   # time, on every redirect hop -- which is what closes DNS rebinding and
 #   # redirect-to-metadata. Private, loopback, link-local, CGNAT and NAT64
-#   # ranges are refused by default.
+#   # ranges are refused by default, and so is every port but 80 and 443, so
+#   # a signed link cannot probe what else listens on a public host.
 #   #
 #   # allow_private_addresses DISABLES that. It exists for a self-hoster
 #   # mirroring from their own LAN and is dangerous on a public deployment:

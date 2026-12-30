@@ -289,3 +289,42 @@ func TestCanonicalURLRejects(t *testing.T) {
 		})
 	}
 }
+
+// Only the web's ports, unless told otherwise. Any other port would let a
+// signed link probe what listens on a public host.
+func TestGuardAllowsOnlyWebPortsByDefault(t *testing.T) {
+	g, err := NewGuard(Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for addr, want := range map[string]bool{
+		"93.184.216.34:443":   true,
+		"93.184.216.34:80":    true,
+		"93.184.216.34:25":    false,
+		"93.184.216.34:6379":  false,
+		"[2606:2800::1]:8443": false,
+	} {
+		if err := g.control("tcp", addr, nil); (err == nil) != want {
+			t.Errorf("%s: err = %v, want allowed=%v", addr, err, want)
+		} else if err != nil && !IsBlocked(err) {
+			t.Errorf("%s: not classified as blocked: %v", addr, err)
+		}
+	}
+
+	g, err = NewGuard(Policy{AllowedPorts: []int{8443}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.control("tcp", "93.184.216.34:8443", nil) != nil || g.control("tcp", "93.184.216.34:443", nil) == nil {
+		t.Error("an explicit port list must replace the default")
+	}
+
+	if _, err := NewGuard(Policy{AllowedPorts: []int{0}}); err == nil {
+		t.Error("port 0 accepted")
+	}
+
+	g, _ = NewGuard(Policy{AllowPrivateAddresses: true})
+	if err := g.control("tcp", "10.0.0.1:6379", nil); err != nil {
+		t.Errorf("allow_private_addresses should lift the port rule too: %v", err)
+	}
+}

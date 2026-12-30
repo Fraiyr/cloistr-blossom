@@ -31,6 +31,10 @@ const (
 	CodeMirrorUnreachable = "MIRROR_UNREACHABLE"
 	CodeMirrorUnsigned    = "MIRROR_UNSIGNED"
 	CodeMirrorDisabled    = "MIRROR_DISABLED"
+	// CodeMirrorBusy -- the server has started as many remote fetches this
+	// minute as it allows. Nothing is wrong with the link or the image;
+	// retry the same link after Retry-After.
+	CodeMirrorBusy = "MIRROR_BUSY"
 )
 
 // registerMediaMirrorRoutes mounts the mirror endpoints.
@@ -136,6 +140,12 @@ func signMirrorURLs(services core.Services, log *zap.Logger) gin.HandlerFunc {
 		if mirror == nil || !mirror.IsEnabled() {
 			clerrors.New(CodeMirrorDisabled, "media mirroring is not enabled on this server",
 				http.StatusNotImplemented).Abort(ctx)
+			return
+		}
+
+		// A blocked key may not make this server fetch anything on its behalf,
+		// the same rule as for uploads.
+		if refuseBlockedUploader(ctx, services.Moderation(), ctx.GetString(ctxPubkey)) {
 			return
 		}
 
@@ -268,6 +278,12 @@ func writeMirrorError(ctx *gin.Context, log *zap.Logger, err error) {
 		return
 	}
 
+	if me.Reason == core.MirrorReasonBusy {
+		clerrors.New(CodeMirrorBusy, "too many new images at once; try again shortly",
+			http.StatusServiceUnavailable).WithRetryAfter(mirrorBusyRetryAfterSeconds).Abort(ctx)
+		return
+	}
+
 	switch me.Status {
 	case core.MirrorStatusRefused:
 		// 415 rather than 403: the request was legitimate, the CONTENT was
@@ -289,3 +305,7 @@ func writeMirrorError(ctx *gin.Context, log *zap.Logger, err error) {
 // cached failure anyway, so telling the client to wait is honest rather than
 // merely defensive.
 const mirrorRetryAfterSeconds = 900
+
+// mirrorBusyRetryAfterSeconds is advertised when the fetch cap is reached. The
+// cap counts per minute, so a minute is the longest the client needs to wait.
+const mirrorBusyRetryAfterSeconds = 60

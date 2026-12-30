@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -105,6 +106,13 @@ type Policy struct {
 	// followed at all.
 	MaxRedirects int
 
+	// AllowedPorts are the destination ports a fetch may connect to. Empty
+	// means 80 and 443. Without this, a signed link to a public address on
+	// any port turns the fetcher into a port scanner: whether the answer is
+	// "unreachable" or "not an image" says whether something listens there.
+	// AllowPrivateAddresses lifts this too, for a self-hoster's own LAN.
+	AllowedPorts []int
+
 	// Timeout bounds the whole request, including body read. Zero means
 	// DefaultTimeout.
 	Timeout time.Duration
@@ -117,7 +125,11 @@ const DefaultTimeout = 10 * time.Second
 type Guard struct {
 	allowPrivate bool
 	denied       []*net.IPNet
+	ports        map[string]bool
 }
+
+// defaultAllowedPorts are the web's two ports.
+var defaultAllowedPorts = []int{80, 443}
 
 // NewGuard compiles a Policy's ranges into a Guard. It fails if a configured
 // CIDR does not parse, rather than silently ignoring it: a typo'd deny rule
@@ -126,6 +138,18 @@ func NewGuard(p Policy) (*Guard, error) {
 	g := &Guard{allowPrivate: p.AllowPrivateAddresses}
 	if p.AllowPrivateAddresses {
 		return g, nil
+	}
+
+	ports := p.AllowedPorts
+	if len(ports) == 0 {
+		ports = defaultAllowedPorts
+	}
+	g.ports = make(map[string]bool, len(ports))
+	for _, port := range ports {
+		if port < 1 || port > 65535 {
+			return nil, fmt.Errorf("safefetch: allowed port %d out of range", port)
+		}
+		g.ports[strconv.Itoa(port)] = true
 	}
 
 	for _, cidr := range blockedCIDRs {
@@ -174,11 +198,14 @@ func (g *Guard) Allowed(ip net.IP) bool {
 // the concrete address the kernel is about to connect to, which is the only
 // point where the check and the connection cannot disagree.
 func (g *Guard) control(_ string, address string, _ syscall.RawConn) error {
-	host, _, err := net.SplitHostPort(address)
+	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		// Control is documented to receive host:port. If it does not, refuse:
 		// an address we cannot parse is an address we cannot vet.
 		return fmt.Errorf("%w: unparseable address %q", ErrBlockedAddress, address)
+	}
+	if !g.allowPrivate && !g.ports[port] {
+		return fmt.Errorf("%w: port %s", ErrBlockedAddress, port)
 	}
 	ip := net.ParseIP(host)
 	if ip == nil {

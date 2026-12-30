@@ -20,10 +20,12 @@ import (
 // stub -- an accidental dependency shows up as a failure rather than a nil.
 type stubServices struct {
 	core.Services
-	mirror core.MediaMirrorService
+	mirror     core.MediaMirrorService
+	moderation core.ModerationService
 }
 
 func (s stubServices) MediaMirror() core.MediaMirrorService { return s.mirror }
+func (s stubServices) Moderation() core.ModerationService   { return s.moderation }
 
 // stubMirror returns whatever the test tells it to.
 type stubMirror struct {

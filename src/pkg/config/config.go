@@ -244,6 +244,9 @@ type MediaMirrorConfig struct {
 	AllowPrivateAddresses bool     `yaml:"allow_private_addresses"`
 	ExtraDeniedCIDRs      []string `yaml:"extra_denied_cidrs"`
 
+	// MaxFetchesPerMinute caps new remote fetches per server process.
+	MaxFetchesPerMinute int `yaml:"max_fetches_per_minute"`
+
 	// OwnerPubkey owns mirrored blobs. Defaults to a synthetic marker key.
 	OwnerPubkey string `yaml:"owner_pubkey"`
 }
