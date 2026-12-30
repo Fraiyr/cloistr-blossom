@@ -158,6 +158,9 @@ func applyGCIntegrationSchema(sqlDB *sql.DB) error {
 			expires_at       BIGINT
 		);
 
+		CREATE TABLE IF NOT EXISTS reports (
+			id SERIAL PRIMARY KEY, blob_hash TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL
+		);
 		CREATE TABLE IF NOT EXISTS removed_blobs (
 			hash TEXT PRIMARY KEY, reason TEXT NOT NULL, removed_by TEXT NOT NULL, report_id INTEGER, created_at BIGINT NOT NULL
 		);
@@ -165,6 +168,7 @@ func applyGCIntegrationSchema(sqlDB *sql.DB) error {
 			pubkey  TEXT   NOT NULL,
 			hash    TEXT   NOT NULL REFERENCES blobs(hash) ON DELETE CASCADE,
 			created BIGINT NOT NULL,
+			deleted_at BIGINT,
 			PRIMARY KEY (pubkey, hash)
 		);
 

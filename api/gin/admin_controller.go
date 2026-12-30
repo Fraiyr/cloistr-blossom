@@ -2,6 +2,7 @@ package gin
 
 import (
 	"errors"
+	"fmt"
 	clerrors "git.aegis-hq.xyz/coldforge/cloistr-common/errors"
 	"net/http"
 	"strconv"
@@ -54,6 +55,8 @@ type AdminReport struct {
 // ReportActionRequest is the request body for taking action on a report.
 type ReportActionRequest struct {
 	Action string `json:"action" binding:"required"` // "removed", "user_banned", "dismissed"
+	// Ban names the owners to block, for the action user_banned.
+	Ban []string `json:"ban,omitempty"`
 }
 
 // BlocklistAddRequest is the request body for adding to the blocklist.
@@ -522,8 +525,7 @@ func adminDashboardHTML(stats AdminStats) string {
                 const csam = r.reason === 'csam';
                 button(csam ? 'Hide and preserve' : 'Remove', 'btn-danger', () => actOnReport(r.id, 'removed',
                     csam ? 'Hide this file from everyone and keep every copy? This cannot be undone here.' : 'Delete this file for everyone?'));
-                button(csam ? 'Hide, preserve and ban uploader' : 'Remove and ban uploader', 'btn-danger', () => actOnReport(r.id, 'user_banned',
-                    csam ? 'Hide this file, keep every copy, and ban the uploader?' : 'Delete this file and ban the uploader?'));
+                button(csam ? 'Hide, preserve and ban' : 'Remove and ban', 'btn-danger', () => banOnReport(r.id, csam));
                 if (!csam) {
                     button('Change to csam', 'btn-primary', () => sendReport(r.id, '', 'PATCH', { reason: 'csam' }));
                 }
@@ -556,8 +558,31 @@ func adminDashboardHTML(stats AdminStats) string {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(body)
             });
-            if (!resp.ok) alert('That did not work (HTTP ' + resp.status + '). The report is unchanged or only partly handled; try again.');
+            if (!resp.ok) {
+                alert('That did not work (HTTP ' + resp.status + '). The report is unchanged or only partly handled; try again.');
+            } else {
+                const done = await resp.json();
+                if (done.message) alert(done.message);
+            }
             refreshReports();
+        }
+
+        // Several keys can own the same file. Each one is confirmed by itself.
+        async function banOnReport(id, csam) {
+            const resp = await fetch('/admin/api/reports/' + id + '/owners');
+            if (!resp.ok) {
+                alert('Could not load the owners (HTTP ' + resp.status + '). Nothing was done.');
+                return;
+            }
+            const owners = (await resp.json()).owners;
+            const ban = owners.filter((key, i) => confirm('Ban this key? (' + (i + 1) + ' of ' + owners.length + ')\n\n' + key));
+            if (owners.length && !ban.length) {
+                alert('No key was confirmed. Nothing was done.');
+                return;
+            }
+            const file = csam ? 'Hide the file from everyone and keep every copy' : 'Delete the file for everyone';
+            const who = ban.length ? 'ban ' + ban.length + ' of ' + owners.length + ' owner(s)' : 'ban nobody, because no owner is known';
+            if (confirm(file + ', and ' + who + '?')) sendReport(id, '/action', 'POST', { action: 'user_banned', ban: ban });
         }
 
         function actOnReport(id, action, question) {
@@ -602,8 +627,54 @@ func abortOnReportError(ctx *gin.Context, err error) {
 		clerrors.NotFound(clerrors.CodeResourceNotFound, core.ErrReportNotFound.Error()).Abort(ctx)
 	case errors.Is(err, core.ErrReportPreserved), errors.Is(err, core.ErrReportNotPending):
 		clerrors.Conflict(clerrors.CodeResourceConflict, err.Error()).Abort(ctx)
+	case errors.Is(err, core.ErrBanNeedsKeys), errors.Is(err, core.ErrNotAnOwner):
+		clerrors.BadRequest(clerrors.CodeInvalidInput, err.Error()).Abort(ctx)
 	default:
 		clerrors.InternalError(clerrors.CodeInternalError, err.Error()).Abort(ctx)
+	}
+}
+
+// outcomeMessage tells the moderator in plain words what happened.
+func outcomeMessage(action core.ReportAction, o *core.ReportOutcome) string {
+	var msg string
+	switch {
+	case o.Preserved && o.FileGone:
+		msg = "The file had already been deleted, so there was nothing left to keep here. Ask for a storage hold now: deleted files stay there for 14 days. It cannot be uploaded again."
+	case o.Preserved:
+		msg = "The file is hidden from everyone and every copy is kept."
+	case o.FileGone:
+		msg = "The file had already been deleted. It cannot be uploaded again."
+	default:
+		msg = "The file was deleted."
+	}
+	if action != core.ReportActionUserBanned {
+		return msg
+	}
+	switch len(o.Banned) {
+	case 0:
+		return msg + " Nobody was banned: no owner of this file is known."
+	case 1:
+		return msg + " 1 key was banned."
+	default:
+		return msg + fmt.Sprintf(" %d keys were banned.", len(o.Banned))
+	}
+}
+
+// getReportOwners handles GET /admin/api/reports/:id/owners: every key that
+// uploaded the reported file, for the moderator to confirm before a ban.
+func getReportOwners(services core.Services) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		id, err := strconv.ParseInt(ctx.Param("id"), 10, 32)
+		if err != nil {
+			clerrors.BadRequest(clerrors.CodeInvalidInput, "invalid report ID").Abort(ctx)
+			return
+		}
+		owners, err := services.Moderation().ReportedBlobOwners(ctx.Request.Context(), int32(id))
+		if err != nil {
+			abortOnReportError(ctx, err)
+			return
+		}
+		ctx.JSON(http.StatusOK, gin.H{"owners": append([]string{}, owners...)})
 	}
 }
 
@@ -747,12 +818,18 @@ func actionReport(services core.Services) gin.HandlerFunc {
 			return
 		}
 
-		if err := services.Moderation().ActionReport(ctx.Request.Context(), int32(id), action, adminPubkey); err != nil {
+		outcome, err := services.Moderation().ActionReport(ctx.Request.Context(), int32(id), action, adminPubkey, req.Ban...)
+		if err != nil {
 			abortOnReportError(ctx, err)
 			return
 		}
 
-		ctx.JSON(http.StatusOK, gin.H{"message": "action taken on report"})
+		ctx.JSON(http.StatusOK, gin.H{
+			"message":   outcomeMessage(action, outcome),
+			"preserved": outcome.Preserved,
+			"file_gone": outcome.FileGone,
+			"banned":    append([]string{}, outcome.Banned...),
+		})
 	}
 }
 
@@ -899,6 +976,7 @@ func RegisterAdminRoutes(r *gin.Engine, services core.Services, publicURL, admin
 	protectedAPI.GET("/reports", listReports(services))
 	protectedAPI.GET("/reports/pending/count", getPendingReportCount(services))
 	protectedAPI.GET("/reports/:id", getReport(services))
+	protectedAPI.GET("/reports/:id/owners", getReportOwners(services))
 	protectedAPI.PATCH("/reports/:id", setReportReason(services))
 	protectedAPI.POST("/reports/:id/action", actionReport(services))
 

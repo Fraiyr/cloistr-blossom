@@ -72,3 +72,28 @@ SELECT
     COUNT(*) FILTER (WHERE action_taken = 'removed') as blobs_removed,
     COUNT(*) FILTER (WHERE action_taken = 'user_banned') as users_banned
 FROM reports;
+
+-- name: HasPendingCSAMReport :one
+-- While true, deletes of the file are held back.
+SELECT EXISTS(
+    SELECT 1 FROM reports r WHERE lower(r.blob_hash) = $1 AND r.reason = 'csam' AND r.status = 'pending'
+) as pending;
+
+-- name: SnapshotReportedBlob :exec
+-- Copies who uploaded the file, when, its size and type into the report.
+UPDATE reports
+SET uploader_pubkey = (SELECT b.pubkey FROM blobs b WHERE b.hash = lower(reports.blob_hash)),
+    uploaded_at = (SELECT b.created FROM blobs b WHERE b.hash = lower(reports.blob_hash)),
+    blob_size = (SELECT b.size FROM blobs b WHERE b.hash = lower(reports.blob_hash)),
+    blob_type = (SELECT b.type FROM blobs b WHERE b.hash = lower(reports.blob_hash))
+WHERE reports.id = $1 AND reports.uploader_pubkey IS NULL;
+
+-- name: ListCSAMAlerts :many
+-- Reports somebody must know about: open ones, and those preserved since $1.
+SELECT id, status, reviewed_at,
+       EXISTS(SELECT 1 FROM blobs b WHERE b.hash = lower(reports.blob_hash)) AS has_file
+FROM reports
+WHERE (reason = 'csam' AND status = 'pending')
+   OR (status = 'preserved' AND reviewed_at > $1)
+ORDER BY id
+LIMIT 1000;

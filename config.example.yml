@@ -502,3 +502,12 @@ access_control_rules:
 allowed_mime_types:
   - image/jpeg
   - image/png
+
+# Moderation
+# moderation:
+#   # Hide a file from everyone as soon as a csam report about it is filed.
+#   # Off: it stays visible until a person acts. Anybody can file a report.
+#   hide_reported_csam: false
+#   # Days after which a deleted file with an undecided csam report is really
+#   # deleted. 0: never, a person must decide. Get legal advice before setting it.
+#   undecided_report_days: 0

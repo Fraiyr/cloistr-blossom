@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -57,7 +58,8 @@ func requirePreservedSurvivesEverything(t *testing.T, database *sql.DB, queries 
 	report, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
 	require.NoError(t, err)
 	for i := 0; i < 2; i++ { // a retry credits nobody twice
-		require.NoError(t, mod.ActionReport(ctx, report.ID, core.ReportActionRemoved, rmBob))
+		_, err := mod.ActionReport(ctx, report.ID, core.ReportActionRemoved, rmBob)
+		require.NoError(t, err)
 	}
 	requireEvidenceIntact(t, database, store, 2)
 	size := int64(len(rmData))
@@ -117,4 +119,173 @@ func TestPreserved_MirroredCopyIsNotEvicted(t *testing.T) {
 	row, err := queries.GetMirroredMedia(ctx, "u")
 	require.NoError(t, err)
 	require.Equal(t, "https://example.com/a.png", row.SourceUrl, "where it came from is evidence")
+}
+
+// While a csam report is undecided, deletes look finished and are not.
+func requireDeletesWaitForTheReport(t *testing.T, database *sql.DB, queries *db.Queries, store storage.StorageBackend, blobs core.BlobStorage) {
+	t.Helper()
+	ctx := context.Background()
+	quota := &creditLog{}
+	mod, err := NewModerationService(queries, blobs, quota, zap.NewNop())
+	require.NoError(t, err)
+	for _, pk := range []string{rmAlice, rmBob} {
+		_, err := saveRm(ctx, blobs, pk)
+		require.NoError(t, err)
+	}
+	report, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
+	require.NoError(t, err)
+	got, err := mod.GetReport(ctx, report.ID)
+	require.NoError(t, err)
+	require.Equal(t, rmAlice, got.UploaderPubkey, "the report notes who uploaded it")
+	require.EqualValues(t, 1, got.UploadedAt)
+	require.EqualValues(t, len(rmData), got.BlobSize)
+	require.Equal(t, "text/plain", got.BlobType)
+
+	served := func() bool {
+		exists, err := blobs.Exists(ctx, rmHash)
+		require.NoError(t, err)
+		return exists
+	}
+	// Alice deletes: gone for her, still Bob's file.
+	_, err = blobs.DeleteReference(ctx, rmAlice, rmHash)
+	require.NoError(t, err)
+	mine, err := blobs.GetFromPubkey(ctx, rmAlice)
+	require.NoError(t, err)
+	require.Empty(t, mine)
+	_, err = blobs.DeleteReference(ctx, rmAlice, rmHash)
+	require.ErrorIs(t, err, core.ErrReferenceNotFound, "a second delete finds nothing, so nothing is credited twice")
+	require.True(t, served())
+	requireEvidenceIntact(t, database, store, 2)
+
+	// It expires: gone for everyone, credited to Bob once, and kept.
+	require.NoError(t, queries.SetBlobExpiration(ctx, db.SetBlobExpirationParams{Hash: rmHash, ExpiresAt: sql.NullInt64{Int64: 1, Valid: true}}))
+	expiry := &expirationService{rawDB: database, queries: queries, storage: store, quota: quota, log: zap.NewNop()}
+	for i := 0; i < 2; i++ {
+		n, err := expiry.cleanupExpiredLocked(ctx)
+		require.NoError(t, err)
+		require.Zero(t, n)
+	}
+	require.Equal(t, map[string]int64{rmBob: int64(len(rmData))}, quota.credit)
+	require.False(t, served())
+	require.ErrorIs(t, blobs.DeleteFromHash(ctx, rmHash), core.ErrBlobPreserved)
+	left, err := queries.CountExpiredBlobs(ctx, sql.NullInt64{Int64: time.Now().Unix(), Valid: true})
+	require.NoError(t, err)
+	require.Zero(t, left, "an expired file that waits must not fill every sweep")
+	requireEvidenceIntact(t, database, store, 2)
+
+	// However long nobody looks, no timer deletes it.
+	_, err = database.Exec(`UPDATE blob_references SET deleted_at = 1`)
+	require.NoError(t, err)
+	n, err := blobs.CarryOutHeldDeletions(ctx)
+	require.NoError(t, err)
+	require.Zero(t, n)
+	gc := &gcService{rawDB: database, queries: queries, storage: store, log: zap.NewNop()}
+	res, err := gc.deleteOwnerless(ctx, 10)
+	require.NoError(t, err)
+	require.Zero(t, res.Deleted)
+	requireEvidenceIntact(t, database, store, 2)
+	owners, err := mod.ReportedBlobOwners(ctx, report.ID)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{rmAlice, rmBob}, owners)
+
+	// Bob changes his mind and uploads it again: his, and served.
+	require.NoError(t, queries.ClearBlobExpiration(ctx, rmHash))
+	added, err := saveRm(ctx, blobs, rmBob)
+	require.NoError(t, err)
+	require.True(t, added)
+	require.True(t, served())
+
+	// A second report keeps it when the first is dismissed.
+	second, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
+	require.NoError(t, err)
+	require.NoError(t, mod.ReviewReport(ctx, report.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+	requireEvidenceIntact(t, database, store, 2)
+	// Dismissed: Alice's delete is carried out now, Bob keeps his file.
+	require.NoError(t, mod.ReviewReport(ctx, second.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+	requireEvidenceIntact(t, database, store, 1)
+	require.True(t, served())
+	_, err = blobs.DeleteReference(ctx, rmBob, rmHash)
+	require.NoError(t, err)
+	requireNothingLeft(t, database, store, blobs)
+	require.Equal(t, map[string]int64{rmBob: int64(len(rmData))}, quota.credit, "carrying out a delete credits nobody")
+}
+
+func TestHeldDeletion_WaitsForTheReport(t *testing.T) {
+	database, queries, store, blobs := removalEnv(t)
+	requireDeletesWaitForTheReport(t, database, queries, store, blobs)
+}
+
+// Only when the operator has set a limit does an undecided report time out,
+// and never a preserved one.
+func TestHeldDeletion_OperatorLimit(t *testing.T) {
+	for _, preserve := range []bool{false, true} {
+		database, queries, store, blobs := removalEnv(t)
+		blobs.(*blobService).setUndecidedReportLimit(24 * time.Hour)
+		ctx := context.Background()
+		_, err := saveRm(ctx, blobs, rmAlice)
+		require.NoError(t, err)
+		mod, err := NewModerationService(queries, blobs, nil, zap.NewNop())
+		require.NoError(t, err)
+		report, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
+		require.NoError(t, err)
+		_, err = blobs.DeleteReference(ctx, rmAlice, rmHash)
+		require.NoError(t, err)
+		if preserve {
+			_, err = mod.ActionReport(ctx, report.ID, core.ReportActionRemoved, "m")
+			require.NoError(t, err)
+		}
+		n, err := blobs.CarryOutHeldDeletions(ctx)
+		require.NoError(t, err)
+		require.Zero(t, n, "not before the limit")
+		_, err = database.Exec(`UPDATE blob_references SET deleted_at = deleted_at - 90000`)
+		require.NoError(t, err)
+		_, err = blobs.CarryOutHeldDeletions(ctx)
+		require.NoError(t, err)
+		if preserve {
+			requireEvidenceIntact(t, database, store, 1)
+		} else {
+			requireNothingLeft(t, database, store, blobs)
+		}
+	}
+}
+
+// The switch for the operator: hidden from the report on, shown again when it
+// is dismissed.
+func TestReportedFile_HiddenWhileUndecidedIfConfigured(t *testing.T) {
+	for _, hide := range []bool{false, true} {
+		_, queries, _, blobs := removalEnv(t)
+		ctx := context.Background()
+		_, err := saveRm(ctx, blobs, rmAlice)
+		require.NoError(t, err)
+		mod, err := NewModerationService(queries, blobs, nil, zap.NewNop(), HideReportedCSAM(hide))
+		require.NoError(t, err)
+		visible := func() bool {
+			exists, err := blobs.Exists(ctx, rmHash)
+			require.NoError(t, err)
+			return exists
+		}
+		first, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
+		require.NoError(t, err)
+		other, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonAbuse, "")
+		require.NoError(t, err)
+		require.NoError(t, mod.MarkReportCSAM(ctx, other.ID))
+		require.Equal(t, !hide, visible())
+		require.NoError(t, mod.ReviewReport(ctx, first.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+		require.Equal(t, !hide, visible(), "another report is still open")
+		require.NoError(t, mod.ReviewReport(ctx, other.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+		require.True(t, visible())
+	}
+}
+
+// A scan match is a suspicion; a person decides.
+func TestScanMatch_FilesAReportAndPreservesNothing(t *testing.T) {
+	mod := newMockModerationService()
+	s := &aiModerationService{moderation: mod, log: zap.NewNop(), config: core.AIModerationConfig{}}
+	s.reportCSAM(context.Background(), rmHash, []core.ContentDetection{{Category: core.CategoryCSAM, Confidence: 95}})
+	require.Empty(t, mod.removedHashes)
+	require.Len(t, mod.reports, 1)
+	for _, r := range mod.reports {
+		require.Equal(t, core.ReportReasonCSAM, r.Reason)
+		require.Equal(t, core.ReportStatusPending, r.Status)
+	}
 }

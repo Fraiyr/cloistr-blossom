@@ -28,12 +28,22 @@ type blobService struct {
 	// screen, when set, scans bytes before they are stored (see
 	// setUploadScreen). The removed-hash check does not depend on it.
 	screen core.UploadScreen
+	// undecidedLimit ends the wait for an undecided csam report. Zero, the
+	// default, means never (see setUndecidedReportLimit).
+	undecidedLimit time.Duration
 }
 
 // setUploadScreen installs the content scan. It is set after construction
 // because the scan is built from services that themselves need this one.
 func (r *blobService) setUploadScreen(screen core.UploadScreen) {
 	r.screen = screen
+}
+
+// setUndecidedReportLimit lets a held deletion be carried out although nobody
+// has decided on the csam report behind it. That destroys what may be evidence
+// of a crime we were told about, so it is off unless the operator turns it on.
+func (r *blobService) setUndecidedReportLimit(limit time.Duration) {
+	r.undecidedLimit = limit
 }
 
 // checkMayStore refuses bytes that must never be stored: a hash on the
@@ -419,7 +429,7 @@ func (r *blobService) GetFromPubkeyWithFilter(ctx context.Context, pubkey string
 		COUNT(*) OVER() as total_count
 		FROM blobs b
 		INNER JOIN blob_references br ON b.hash = br.hash
-		WHERE br.pubkey = $1
+		WHERE br.pubkey = $1 AND br.deleted_at IS NULL
 		AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash)`
 	args := []interface{}{pubkey}
 	argIndex := 2
@@ -627,11 +637,11 @@ func (r *blobService) DeleteFromHash(ctx context.Context, sha256 string) error {
 	if rows == 0 {
 		// Either the row was already gone, or the database refused because the
 		// file is evidence. Only the first may go on to remove the object.
-		preserved, err := r.queries.IsHashPreserved(ctx, sha256)
+		evidence, err := isEvidence(ctx, r.queries, sha256)
 		if err != nil {
-			return fmt.Errorf("check preserved hash: %w", err)
+			return err
 		}
-		if preserved {
+		if evidence {
 			return core.ErrBlobPreserved
 		}
 	}
@@ -808,14 +818,45 @@ func (r *blobService) DeleteReference(ctx context.Context, pubkey string, sha256
 			return false, fmt.Errorf("blob %s: object store: %w: %w", sha256, core.ErrBlobUnavailable, err)
 		}
 	}
-	// One transaction, taking the blob row's lock first (the same order as
-	// addReference, so the two serialize and cannot deadlock):
-	//   - the reference DELETE decides whether this call removed anything, so
-	//     concurrent deletes credit once;
-	//   - a ref_count error aborts the whole removal instead of being logged
-	//     and leaving a wrong count behind;
-	//   - the blob row goes only if no reference row remains, re-checked by
-	//     the database (DeleteOwnerlessBlob), never because ref_count hit 0.
+	pending := false
+	last, err := r.dropReference(ctx, sha256, func(q *db.Queries) (int64, error) {
+		var err error
+		if pending, err = q.HasPendingCSAMReport(ctx, sha256); err != nil {
+			return 0, fmt.Errorf("check reports: %w", err)
+		}
+		if pending {
+			// Evidence until a person has decided. For the owner this is an
+			// ordinary delete; CarryOutHeldDeletions finishes it.
+			return q.HideBlobReference(ctx, db.HideBlobReferenceParams{
+				Pubkey: pubkey, Hash: sha256,
+				DeletedAt: sql.NullInt64{Int64: time.Now().Unix(), Valid: true},
+			})
+		}
+		return q.DeleteBlobReference(ctx, db.DeleteBlobReferenceParams{Pubkey: pubkey, Hash: sha256})
+	}, func() bool { return !pending })
+	if err != nil {
+		return false, err
+	}
+	r.log.Info("blob reference deleted",
+		zap.String("pubkey", pubkey),
+		zap.String("hash", sha256),
+		zap.Bool("last_reference", last))
+	return last, nil
+}
+
+// dropReference removes one owner through remove, and the file with it when
+// that was the last owner. finish reports, after remove, whether the row is
+// really gone; when it is only hidden the file stays.
+//
+// One transaction, taking the blob row's lock first (the same order as
+// addReference, so the two serialize and cannot deadlock):
+//   - remove's row count decides whether this call removed anything, so
+//     concurrent deletes credit once;
+//   - a ref_count error aborts the whole removal instead of being logged
+//     and leaving a wrong count behind;
+//   - the blob row goes only if no reference row remains, re-checked by
+//     the database (DeleteOwnerlessBlob), never because ref_count hit 0.
+func (r *blobService) dropReference(ctx context.Context, sha256 string, remove func(*db.Queries) (int64, error), finish func() bool) (bool, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("begin: %w", err)
@@ -826,32 +867,27 @@ func (r *blobService) DeleteReference(ctx context.Context, pubkey string, sha256
 	if _, err := q.LockBlobRow(ctx, sha256); err != nil {
 		return false, fmt.Errorf("lock blob: %w", err)
 	}
-	removed, err := q.DeleteBlobReference(ctx, db.DeleteBlobReferenceParams{
-		Pubkey: pubkey,
-		Hash:   sha256,
-	})
+	removed, err := remove(q)
 	if err != nil {
 		return false, fmt.Errorf("delete reference: %w", err)
 	}
 	if removed == 0 {
 		return false, core.ErrReferenceNotFound
 	}
-	if _, err := q.DecrementBlobRefCount(ctx, sha256); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("decrement ref count: %w", err)
-	}
-	_, err = q.DeleteOwnerlessBlob(ctx, sha256)
-	last := err == nil
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("remove ownerless blob: %w", err)
+	last := false
+	if finish() {
+		if _, err := q.DecrementBlobRefCount(ctx, sha256); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, fmt.Errorf("decrement ref count: %w", err)
+		}
+		_, err = q.DeleteOwnerlessBlob(ctx, sha256)
+		last = err == nil
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, fmt.Errorf("remove ownerless blob: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit: %w", err)
 	}
-
-	r.log.Info("blob reference deleted",
-		zap.String("pubkey", pubkey),
-		zap.String("hash", sha256),
-		zap.Bool("last_reference", last))
 
 	if last && r.storage != nil {
 		if err := r.storage.Delete(ctx, sha256); err != nil {
@@ -863,6 +899,77 @@ func (r *blobService) DeleteReference(ctx context.Context, pubkey string, sha256
 		}
 	}
 	return last, nil
+}
+
+// heldDeletionBatch bounds one pass of CarryOutHeldDeletions.
+const heldDeletionBatch = 500
+
+// CarryOutHeldDeletions finishes deletes a csam report held back, once no such
+// report is open. The owner was credited when they deleted the file, so nobody
+// is credited here.
+func (r *blobService) CarryOutHeldDeletions(ctx context.Context) (int, error) {
+	cutoff := sql.NullInt64{Int64: 0, Valid: true} // no delete is that old
+	if r.undecidedLimit > 0 {
+		cutoff.Int64 = time.Now().Add(-r.undecidedLimit).Unix()
+	}
+	held, err := r.queries.ListHeldDeletions(ctx, db.ListHeldDeletionsParams{DeletedAt: cutoff, Limit: heldDeletionBatch})
+	if err != nil {
+		return 0, fmt.Errorf("list held deletions: %w", err)
+	}
+	done := 0
+	for _, h := range held {
+		_, err := r.dropReference(ctx, h.Hash, func(q *db.Queries) (int64, error) {
+			return q.DeleteHeldReference(ctx, db.DeleteHeldReferenceParams{Pubkey: h.Pubkey, Hash: h.Hash, DeletedAt: cutoff})
+		}, func() bool { return true })
+		if errors.Is(err, core.ErrReferenceNotFound) {
+			continue // changed since the listing
+		}
+		if err != nil {
+			return done, err
+		}
+		done++
+	}
+	return done, nil
+}
+
+// runHeldDeletions carries out held deletions once an hour. Every replica runs
+// it; the row lock makes each delete happen once.
+func runHeldDeletions(ctx context.Context, blobs core.BlobStorage) {
+	log := zap.NewNop()
+	if b, ok := blobs.(*blobService); ok {
+		log = b.log
+	}
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		if n, err := blobs.CarryOutHeldDeletions(ctx); err != nil {
+			log.Warn("held deletions: pass failed", zap.Error(err))
+		} else if n > 0 {
+			log.Info("held deletions carried out", zap.Int("count", n))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// isEvidence reports whether nobody may delete the file: it is preserved, or a
+// csam report about it has not been dismissed.
+func isEvidence(ctx context.Context, queries *db.Queries, hash string) (bool, error) {
+	preserved, err := queries.IsHashPreserved(ctx, hash)
+	if err != nil {
+		return false, fmt.Errorf("check preserved hash: %w", err)
+	}
+	if preserved {
+		return true, nil
+	}
+	reported, err := queries.HasCSAMReport(ctx, hash)
+	if err != nil {
+		return false, fmt.Errorf("check csam reports: %w", err)
+	}
+	return reported, nil
 }
 
 // addReference gives pubkey a reference to an existing blob, in one

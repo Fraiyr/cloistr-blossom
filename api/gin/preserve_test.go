@@ -101,9 +101,22 @@ func (e *preserveEnv) report(hash, reason string) int {
 	return int(resp.ID)
 }
 
-func (e *preserveEnv) act(id int, action string) *httptest.ResponseRecorder {
+func (e *preserveEnv) act(id int, action string, ban ...string) *httptest.ResponseRecorder {
 	e.t.Helper()
-	return e.call(http.MethodPost, fmt.Sprintf("/admin/api/reports/%d/action", id), map[string]string{"action": action})
+	return e.call(http.MethodPost, fmt.Sprintf("/admin/api/reports/%d/action", id), map[string]any{"action": action, "ban": ban})
+}
+
+func (e *preserveEnv) pubkey(sk string) string {
+	e.t.Helper()
+	pk, err := nostr.GetPublicKey(sk)
+	require.NoError(e.t, err)
+	return pk
+}
+
+func (e *preserveEnv) blocked() (n int) {
+	e.t.Helper()
+	require.NoError(e.t, e.db.QueryRow(`SELECT COUNT(*) FROM blocklist`).Scan(&n))
+	return n
 }
 
 func (e *preserveEnv) getReport(id int) (r AdminReport) {
@@ -119,7 +132,7 @@ func (e *preserveEnv) evidence() string {
 	e.t.Helper()
 	var row, refs sql.NullString
 	require.NoError(e.t, e.db.QueryRow(`SELECT group_concat(pubkey || hash || type || size || hex(blob) || created || encryption_mode || ref_count) FROM blobs`).Scan(&row))
-	require.NoError(e.t, e.db.QueryRow(`SELECT group_concat(k) FROM (SELECT pubkey || hash || created AS k FROM blob_references ORDER BY k)`).Scan(&refs))
+	require.NoError(e.t, e.db.QueryRow(`SELECT group_concat(k) FROM (SELECT pubkey || hash || created || coalesce(deleted_at, '') AS k FROM blob_references ORDER BY k)`).Scan(&refs))
 	return row.String + "|" + refs.String
 }
 
@@ -177,7 +190,11 @@ func TestPreserve_ActingOnEvidenceHidesAndDeletesNothing(t *testing.T) {
 			before := e.evidence()
 
 			id := e.report(e.hash, "csam")
-			w := e.act(id, action)
+			var ban []string
+			if action == "user_banned" {
+				ban = []string{e.pubkey(e.alice)}
+			}
+			w := e.act(id, action, ban...)
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 			require.Equal(t, before, e.evidence(), "record, bytes, owners and times must be untouched")
@@ -185,16 +202,10 @@ func TestPreserve_ActingOnEvidenceHidesAndDeletesNothing(t *testing.T) {
 			e.requireHiddenEverywhere()
 			require.Equal(t, before, e.evidence(), "nothing a user does may touch it either")
 
-			var blocked int
-			require.NoError(t, e.db.QueryRow(`SELECT COUNT(*) FROM blocklist`).Scan(&blocked))
-			want := 0
-			if action == "user_banned" {
-				want = 1
-			}
-			require.Equal(t, want, blocked)
+			require.Equal(t, len(ban), e.blocked())
 
 			// Pressing it again is harmless; nothing else can move the report.
-			require.Equal(t, http.StatusOK, e.act(id, action).Code)
+			require.Equal(t, http.StatusOK, e.act(id, action, ban...).Code)
 			require.Equal(t, http.StatusConflict, e.act(id, "dismissed").Code)
 			require.Equal(t, "preserved", e.getReport(id).Status)
 			require.Equal(t, before, e.evidence())
@@ -222,7 +233,7 @@ func TestPreserve_OtherReportsOnTheSameFileCannotDeleteIt(t *testing.T) {
 	require.Equal(t, before, e.evidence(), "an open csam report protects the file")
 	require.Equal(t, http.StatusOK, e.act(evidence, "removed").Code)
 	later := e.report(e.hash, "abuse")
-	require.Equal(t, http.StatusOK, e.act(later, "user_banned").Code)
+	require.Equal(t, http.StatusOK, e.act(later, "user_banned", e.pubkey(e.bob)).Code)
 	require.Equal(t, before, e.evidence())
 	var reason string
 	require.NoError(t, e.db.QueryRow(`SELECT reason FROM removed_blobs`).Scan(&reason))
@@ -250,12 +261,77 @@ func TestPreserve_ReportCanBeMovedToCSAMBeforeActing(t *testing.T) {
 func TestPreserve_AdminDeleteIsRefused(t *testing.T) {
 	e := newPreserveEnv(t)
 	before := e.evidence()
-	require.Equal(t, http.StatusOK, e.act(e.report(e.hash, "csam"), "removed").Code)
-	for _, q := range []string{"", "?confirm=true"} {
-		w := e.call(http.MethodDelete, "/admin/api/blobs/"+e.hash+q, nil)
-		require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	id := e.report(e.hash, "csam")
+	refused := func(when string) {
+		for _, q := range []string{"", "?confirm=true"} {
+			w := e.call(http.MethodDelete, "/admin/api/blobs/"+e.hash+q, nil)
+			require.Equal(t, http.StatusConflict, w.Code, "%s: %s", when, w.Body)
+		}
+		require.Equal(t, before, e.evidence(), when)
 	}
+	refused("while the report waits")
+	require.Equal(t, http.StatusOK, e.act(id, "removed").Code)
+	refused("once preserved")
+}
+
+// While the report waits, an owner's delete looks like any other.
+func TestPreserve_OwnersDeleteWaitsForTheReport(t *testing.T) {
+	e := newPreserveEnv(t)
+	id := e.report(e.hash, "csam")
+	list := func(sk string) string {
+		w := e.as(sk, "list", http.MethodGet, "/list/"+e.pubkey(sk), nil)
+		require.Equal(t, http.StatusOK, w.Code)
+		return w.Body.String()
+	}
+	for _, sk := range []string{e.alice, e.bob} {
+		require.Contains(t, list(sk), e.hash)
+		require.Equal(t, http.StatusOK, e.as(sk, "delete", http.MethodDelete, "/"+e.hash, nil).Code)
+		require.NotContains(t, list(sk), e.hash)
+	}
+	require.Equal(t, http.StatusNotFound, e.call(http.MethodGet, "/"+e.hash, nil).Code)
+	require.Equal(t, http.StatusNotFound, e.as(e.alice, "delete", http.MethodDelete, "/"+e.hash, nil).Code)
+	held := e.evidence()
+	require.Contains(t, held, e.pubkey(e.alice))
+	require.Contains(t, held, e.pubkey(e.bob))
+
+	w := e.act(id, "user_banned", e.pubkey(e.alice), e.pubkey(e.bob))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"file_gone":false`)
+	require.Equal(t, 2, e.blocked())
+	require.Equal(t, held, e.evidence())
+}
+
+func TestBan_NamesTheKeysAndSaysWhatHappened(t *testing.T) {
+	e := newPreserveEnv(t)
+	before := e.evidence()
+	id := e.report(e.hash, "csam")
+	w := e.call(http.MethodGet, fmt.Sprintf("/admin/api/reports/%d/owners", id), nil)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), e.pubkey(e.alice))
+	require.Contains(t, w.Body.String(), e.pubkey(e.bob))
+
+	require.Equal(t, http.StatusBadRequest, e.act(id, "user_banned").Code, "whom?")
+	stranger := e.pubkey(nostr.GeneratePrivateKey())
+	require.Equal(t, http.StatusBadRequest, e.act(id, "user_banned", e.pubkey(e.alice), stranger).Code)
+	require.Zero(t, e.blocked())
+	require.Equal(t, "pending", e.getReport(id).Status, "a refused ban changes nothing")
 	require.Equal(t, before, e.evidence())
+
+	// An ordinary report bans both owners too, although the file goes.
+	other := newPreserveEnv(t)
+	oid := other.report(other.hash, "illegal")
+	w = other.act(oid, "user_banned", other.pubkey(other.alice), other.pubkey(other.bob))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "The file was deleted. 2 keys were banned.")
+	require.Equal(t, 2, other.blocked())
+
+	// Nothing left, nobody known: say so.
+	gone := e.report(strings.Repeat("ab", 32), "csam")
+	w = e.act(gone, "user_banned")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "Nobody was banned")
+	require.Contains(t, w.Body.String(), "Ask for a storage hold now")
+	require.Equal(t, "preserved", e.getReport(gone).Status)
 }
 
 // Unknown is not "allowed".
@@ -277,10 +353,16 @@ func TestPreserve_UnreadableRemovedListServesNothing(t *testing.T) {
 func TestPreserve_AlertCarriesTheReportIDOnly(t *testing.T) {
 	e := newPreserveEnv(t)
 	id := e.report(e.hash, "csam")
-	require.Equal(t, http.StatusOK, e.act(id, "removed").Code)
 	body := e.call(http.MethodGet, "/metrics", nil).Body.String()
-	require.Regexp(t, `blossom_csam_reports_total [1-9]`, body)
-	require.Contains(t, body, fmt.Sprintf(`blossom_report_preserved_timestamp_seconds{report_id="%d"}`, id))
+	require.Contains(t, body, "blossom_csam_reports_pending 1\n")
+	require.Contains(t, body, fmt.Sprintf(`blossom_csam_report_pending{report_id="%d"} 1`, id))
+	require.Regexp(t, `blossom_csam_reports_refreshed_timestamp_seconds [1-9]`, body)
+	require.NotContains(t, body, e.hash)
+	require.Equal(t, http.StatusOK, e.act(id, "removed").Code)
+	body = e.call(http.MethodGet, "/metrics", nil).Body.String()
+	require.Contains(t, body, fmt.Sprintf(`blossom_report_preserved_timestamp_seconds{file="kept",report_id="%d"}`, id))
+	require.Contains(t, body, "blossom_csam_reports_pending 0\n")
+	require.NotContains(t, body, fmt.Sprintf(`blossom_csam_report_pending{report_id="%d"}`, id))
 	require.NotContains(t, body, e.hash)
 }
 

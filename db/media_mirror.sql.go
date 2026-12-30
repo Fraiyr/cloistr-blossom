@@ -45,6 +45,7 @@ WHERE url_hash = $1
   AND NOT EXISTS (
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = mirrored_media.sha256 AND rb.reason = 'csam'
   )
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = mirrored_media.sha256 AND r.reason = 'csam' AND r.status = 'pending')
 `
 
 func (q *Queries) DeleteMirroredMedia(ctx context.Context, urlHash string) error {
@@ -108,6 +109,7 @@ WHERE status = 'ok'
   AND NOT EXISTS (
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = mirrored_media.sha256 AND rb.reason = 'csam'
   )
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = mirrored_media.sha256 AND r.reason = 'csam' AND r.status = 'pending')
 ORDER BY accessed_at ASC, fetched_at ASC
 LIMIT $1
 `
@@ -150,9 +152,10 @@ WHERE status = 'ok'
   AND NOT EXISTS (
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = mirrored_media.sha256 AND rb.reason = 'csam'
   )
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = mirrored_media.sha256 AND r.reason = 'csam' AND r.status = 'pending')
 `
 
-// Preserved files are kept as evidence and cannot be evicted, so they do not
+// Preserved files, and those with an open csam report, are kept as evidence and cannot be evicted, so they do not
 // count against the cache.
 // Total bytes held by successfully mirrored objects. Failure rows are excluded
 // because they hold no bytes.

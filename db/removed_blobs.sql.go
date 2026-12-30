@@ -83,6 +83,25 @@ func (q *Queries) GetRemovedBlobCount(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const hideReportedBlob = `-- name: HideReportedBlob :exec
+INSERT INTO removed_blobs (hash, reason, removed_by, report_id, created_at)
+VALUES ($1, 'csam-pending', 'report', $2, $3)
+ON CONFLICT (hash) DO NOTHING
+`
+
+type HideReportedBlobParams struct {
+	Hash      string
+	ReportID  sql.NullInt32
+	CreatedAt int64
+}
+
+// With hide_reported_csam on: hides a file while its report is open. Never
+// replaces a real removal.
+func (q *Queries) HideReportedBlob(ctx context.Context, arg HideReportedBlobParams) error {
+	_, err := q.db.ExecContext(ctx, hideReportedBlob, arg.Hash, arg.ReportID, arg.CreatedAt)
+	return err
+}
+
 const isHashPreserved = `-- name: IsHashPreserved :one
 SELECT EXISTS(
     SELECT 1 FROM removed_blobs WHERE hash = $1 AND reason = 'csam'
@@ -148,4 +167,16 @@ func (q *Queries) ListRemovedBlobs(ctx context.Context, arg ListRemovedBlobsPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const releaseReportedBlob = `-- name: ReleaseReportedBlob :exec
+DELETE FROM removed_blobs
+WHERE removed_blobs.hash = $1 AND removed_blobs.reason = 'csam-pending'
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = removed_blobs.hash AND r.reason = 'csam' AND r.status = 'pending')
+`
+
+// Ends that once no such report is open.
+func (q *Queries) ReleaseReportedBlob(ctx context.Context, hash string) error {
+	_, err := q.db.ExecContext(ctx, releaseReportedBlob, hash)
+	return err
 }

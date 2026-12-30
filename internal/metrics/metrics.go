@@ -246,29 +246,39 @@ var (
 
 	// Garbage-collection / reconciliation metrics
 
-	// CSAMReportsTotal counts reports entering the csam category, filed or
-	// moved there by a moderator. It exists from startup at 0, so increase()
-	// sees the first one.
-	CSAMReportsTotal = promauto.NewCounter(
-		prometheus.CounterOpts{
-			Namespace: namespace,
-			Name:      "csam_reports_total",
-			Help:      "Total reports entering the csam category; each needs a person",
-		},
-	)
+	// The csam report metrics are set from the database every minute and when a
+	// report is filed or acted on (RefreshReportMetrics). They carry report ids
+	// only.
 
-	// ReportPreservedTimestamp is when a report was preserved, by report id.
-	// A timestamp and not a counter: a series that first appears at 1 never
-	// shows an increase(), so a counter by id would not alert. Only an admin
-	// action creates a series, so the label stays small.
-	ReportPreservedTimestamp = promauto.NewGaugeVec(
-		prometheus.GaugeOpts{
-			Namespace: namespace,
-			Name:      "report_preserved_timestamp_seconds",
-			Help:      "Unix time a report was preserved, by report id",
-		},
-		[]string{"report_id"},
-	)
+	// CSAMReportsPending is how many csam reports wait for a person.
+	CSAMReportsPending = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "csam_reports_pending",
+		Help:      "Reports in the csam category waiting for a person",
+	})
+
+	// CSAMReportPending is 1 for each of them, by report id (the first 20).
+	CSAMReportPending = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "csam_report_pending",
+		Help:      "1 while this csam report waits for a person",
+	}, []string{"report_id"})
+
+	// ReportPreservedTimestamp is when a report was preserved, for a day.
+	// file is "kept", or "gone" when the file had already been deleted.
+	ReportPreservedTimestamp = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "report_preserved_timestamp_seconds",
+		Help:      "Unix time a report was preserved, by report id",
+	}, []string{"report_id", "file"})
+
+	// CSAMReportsRefreshed is when these metrics were last read from the
+	// database; the alert on it says that the others can be trusted.
+	CSAMReportsRefreshed = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "csam_reports_refreshed_timestamp_seconds",
+		Help:      "Unix time the csam report metrics were last read from the database",
+	})
 
 	// OrphanedBlobs tracks blobs whose reference bookkeeping has drifted.
 	// kind is one of: "zero_ref" (ref_count <= 0) or "ownerless" (no
@@ -354,7 +364,6 @@ var (
 			Help:      "Current size in bytes of the media mirror cache",
 		},
 	)
-
 )
 
 // Init initializes all CounterVec metrics with default label values.

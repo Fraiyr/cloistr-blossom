@@ -29,6 +29,9 @@ WHERE expires_at IS NOT NULL
   AND NOT EXISTS (
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
   )
+  -- not one every owner has already deleted, waiting for a report
+  AND (NOT EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash)
+    OR EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash AND br.deleted_at IS NULL))
 `
 
 func (q *Queries) CountExpiredBlobs(ctx context.Context, expiresAt sql.NullInt64) (int64, error) {
@@ -102,6 +105,7 @@ WHERE expires_at IS NOT NULL
   AND NOT EXISTS (
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
   )
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = blobs.hash AND r.reason = 'csam' AND r.status = 'pending')
 RETURNING hash
 `
 
@@ -131,7 +135,7 @@ func (q *Queries) DeleteExpiredBlobs(ctx context.Context, expiresAt sql.NullInt6
 const getBlobOwners = `-- name: GetBlobOwners :many
 SELECT pubkey
 FROM blob_references
-WHERE hash = $1
+WHERE hash = $1 AND deleted_at IS NULL
 `
 
 // All pubkeys that reference a given blob (deduplication-aware ownership).
@@ -231,6 +235,9 @@ WHERE expires_at IS NOT NULL
   AND NOT EXISTS (
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
   )
+  -- not one every owner has already deleted, waiting for a report
+  AND (NOT EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash)
+    OR EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash AND br.deleted_at IS NULL))
 LIMIT $2
 `
 

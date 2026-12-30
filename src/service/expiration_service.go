@@ -198,8 +198,19 @@ func (s *expirationService) cleanupExpiredLocked(ctx context.Context) (int, erro
 			continue
 		}
 		if rows == 0 {
-			// Preserved as evidence, or deleted by someone else, since the
-			// listing: not ours to remove from storage or to credit.
+			// Evidence, or deleted by someone else since the listing: not ours
+			// to remove from storage. With a csam report open the file expires
+			// like any other for everyone who can see it, and is kept.
+			hidden, err := s.queries.HideReportedBlobReferences(ctx, db.HideReportedBlobReferencesParams{
+				Hash:      blob.Hash,
+				DeletedAt: sql.NullInt64{Int64: time.Now().Unix(), Valid: true},
+			})
+			if err != nil {
+				s.log.Warn("failed to hide expired blob", zap.String("hash", blob.Hash), zap.Error(err))
+			}
+			for _, o := range hidden {
+				freedByOwner[o] += blob.Size
+			}
 			continue
 		}
 

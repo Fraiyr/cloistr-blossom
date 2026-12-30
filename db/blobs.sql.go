@@ -31,10 +31,11 @@ WHERE blobs.hash = $1
   AND NOT EXISTS (
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
   )
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = blobs.hash AND r.reason = 'csam' AND r.status = 'pending')
 `
 
-// Never removes a preserved file (evidence). 0 rows means the caller must not
-// touch the stored object either.
+// Never removes a preserved file (evidence) or one with an open csam report.
+// 0 rows means the caller must not touch the stored object either.
 func (q *Queries) DeleteBlobFromHash(ctx context.Context, hash string) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteBlobFromHash, hash)
 	if err != nil {
@@ -47,7 +48,7 @@ const getBlobFromHash = `-- name: GetBlobFromHash :one
 SELECT pubkey, hash, type, size, blob, created, encryption_mode, encrypted_dek, encryption_nonce, original_size, ref_count, expires_at
 FROM blobs
 WHERE blobs.hash = $1
-  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash)
+  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash AND br.deleted_at IS NULL)
   AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash)
 LIMIT 1
 `
@@ -80,7 +81,7 @@ SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypt
        b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
 FROM blobs b
 WHERE b.hash = $1
-  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = b.hash)
+  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = b.hash AND br.deleted_at IS NULL)
   AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash)
 LIMIT 1
 `
@@ -139,7 +140,7 @@ SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypt
        b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
 FROM blobs b
 INNER JOIN blob_references br ON b.hash = br.hash
-WHERE br.pubkey = $1
+WHERE br.pubkey = $1 AND br.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash)
 `
 

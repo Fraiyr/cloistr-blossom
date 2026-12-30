@@ -47,7 +47,11 @@ CREATE TABLE IF NOT EXISTS reports
     action_taken    TEXT,
     reviewed_by     TEXT,
     created_at      BIGINT NOT NULL,
-    reviewed_at     BIGINT
+    reviewed_at     BIGINT,
+    uploader_pubkey TEXT,
+    uploaded_at     BIGINT,
+    blob_size       BIGINT,
+    blob_type       TEXT
 );
 
 CREATE TABLE IF NOT EXISTS blocklist
@@ -63,6 +67,7 @@ CREATE TABLE IF NOT EXISTS blob_references
     pubkey  TEXT NOT NULL,
     hash    TEXT NOT NULL REFERENCES blobs(hash) ON DELETE CASCADE,
     created BIGINT NOT NULL,
+    deleted_at BIGINT,
     PRIMARY KEY (pubkey, hash)
 );
 

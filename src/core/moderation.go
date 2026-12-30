@@ -21,9 +21,14 @@ var (
 	ErrContentQuarantined = errors.New("content is pending review")
 	// ErrBlobPreserved is returned when something would delete a file that is
 	// held as evidence. Only operators see it; clients are told "not found".
-	ErrBlobPreserved = errors.New("blob is preserved and cannot be deleted")
+	ErrBlobPreserved = errors.New("blob is evidence in a report and cannot be deleted")
 	// ErrReportPreserved is returned when a preserved report would be changed.
 	ErrReportPreserved = errors.New("report is preserved and cannot be changed")
+	// ErrBanNeedsKeys is returned when a ban does not name whom to ban.
+	ErrBanNeedsKeys = errors.New("name the keys to ban; more than one key may own this file")
+	// ErrNotAnOwner is returned when a ban names a key that never owned the
+	// reported file.
+	ErrNotAnOwner = errors.New("a key to ban is not an owner of the reported file")
 	// ErrReportNotPending is returned when a report already acted on would be
 	// moved to another category.
 	ErrReportNotPending = errors.New("only a pending report can change category")
@@ -84,6 +89,21 @@ type Report struct {
 	ReviewedBy     string
 	CreatedAt      int64
 	ReviewedAt     int64
+	// Taken when the report entered the csam category; empty otherwise.
+	UploaderPubkey string
+	UploadedAt     int64
+	BlobSize       int64
+	BlobType       string
+}
+
+// ReportOutcome is what acting on a report did.
+type ReportOutcome struct {
+	// Preserved: the file is hidden and kept instead of deleted.
+	Preserved bool
+	// FileGone: there was no file left when the action ran.
+	FileGone bool
+	// Banned are the keys this action blocked.
+	Banned []string
 }
 
 // BlocklistEntry represents a blocked pubkey.
@@ -178,16 +198,25 @@ type ModerationService interface {
 	// ActionReport takes action on a report (remove blob, ban user, etc.)
 	// This is a convenience method that handles the full workflow. For a
 	// file with a csam report it hides and preserves instead of deleting.
-	ActionReport(ctx context.Context, reportID int32, action ReportAction, reviewerPubkey string) error
+	// With ReportActionUserBanned, ban names the owners to block; each must be
+	// one of ReportedBlobOwners.
+	ActionReport(ctx context.Context, reportID int32, action ReportAction, reviewerPubkey string, ban ...string) (*ReportOutcome, error)
+
+	// ReportedBlobOwners lists every key that uploaded the reported file, those
+	// who have deleted it since included.
+	ReportedBlobOwners(ctx context.Context, reportID int32) ([]string, error)
+
+	// RefreshReportMetrics updates the metrics the report alerts are built on.
+	RefreshReportMetrics(ctx context.Context) error
 
 	// Removed blob tracking (BUD-09)
 
 	// IsHashRemoved checks if a blob hash has been removed and cannot be re-uploaded.
 	IsHashRemoved(ctx context.Context, hash string) (bool, error)
 
-	// IsHashPreserved checks if a blob is held as evidence. Such a blob is
-	// also removed (IsHashRemoved is true) but must never be deleted.
-	IsHashPreserved(ctx context.Context, hash string) (bool, error)
+	// IsEvidence reports whether a blob must not be deleted by anyone: it is
+	// preserved, or a csam report about it has not been dismissed.
+	IsEvidence(ctx context.Context, hash string) (bool, error)
 
 	// AddRemovedBlob marks a blob hash as removed to prevent re-upload.
 	AddRemovedBlob(ctx context.Context, hash, reason, removedBy string, reportID int32) error

@@ -7,7 +7,7 @@ SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypt
        b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
 FROM blobs b
 INNER JOIN blob_references br ON b.hash = br.hash
-WHERE br.pubkey = $1
+WHERE br.pubkey = $1 AND br.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash);
 
 -- name: GetBlobsFromPubkeyLegacy :many
@@ -23,7 +23,7 @@ WHERE pubkey = $1;
 SELECT *
 FROM blobs
 WHERE blobs.hash = $1
-  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash)
+  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash AND br.deleted_at IS NULL)
   AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash)
 LIMIT 1;
 
@@ -35,7 +35,7 @@ SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypt
        b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
 FROM blobs b
 WHERE b.hash = $1
-  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = b.hash)
+  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = b.hash AND br.deleted_at IS NULL)
   AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash)
 LIMIT 1;
 
@@ -68,14 +68,15 @@ INSERT INTO blobs(
 ON CONFLICT (hash) DO NOTHING;
 
 -- name: DeleteBlobFromHash :execrows
--- Never removes a preserved file (evidence). 0 rows means the caller must not
--- touch the stored object either.
+-- Never removes a preserved file (evidence) or one with an open csam report.
+-- 0 rows means the caller must not touch the stored object either.
 DELETE
 FROM blobs
 WHERE blobs.hash = $1
   AND NOT EXISTS (
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
-  );
+  )
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = blobs.hash AND r.reason = 'csam' AND r.status = 'pending');
 
 -- name: IncrementBlobRefCount :exec
 UPDATE blobs

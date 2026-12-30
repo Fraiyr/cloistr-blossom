@@ -157,6 +157,10 @@ type BlobStorage interface {
 	// returns ErrReferenceNotFound (or a database error) and nothing is owed.
 	DeleteReference(ctx context.Context, pubkey string, sha256 string) (bool, error)
 
+	// CarryOutHeldDeletions finishes deletes that were held back by a csam
+	// report, once no such report is open.
+	CarryOutHeldDeletions(ctx context.Context) (int, error)
+
 	// ListReferenceOwners returns every pubkey holding a reference to a blob.
 	ListReferenceOwners(ctx context.Context, sha256 string) ([]string, error)
 }

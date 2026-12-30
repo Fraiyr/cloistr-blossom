@@ -13,7 +13,7 @@ import (
 const createReport = `-- name: CreateReport :one
 INSERT INTO reports (reporter_pubkey, blob_hash, blob_url, reason, details, status, created_at)
 VALUES ($1, $2, $3, $4, $5, 'pending', $6)
-RETURNING id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at
+RETURNING id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type
 `
 
 type CreateReportParams struct {
@@ -47,6 +47,10 @@ func (q *Queries) CreateReport(ctx context.Context, arg CreateReportParams) (Rep
 		&i.ReviewedBy,
 		&i.CreatedAt,
 		&i.ReviewedAt,
+		&i.UploaderPubkey,
+		&i.UploadedAt,
+		&i.BlobSize,
+		&i.BlobType,
 	)
 	return i, err
 }
@@ -65,7 +69,7 @@ func (q *Queries) GetPendingReportCount(ctx context.Context) (int64, error) {
 }
 
 const getReport = `-- name: GetReport :one
-SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at
+SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type
 FROM reports
 WHERE id = $1
 LIMIT 1
@@ -86,6 +90,10 @@ func (q *Queries) GetReport(ctx context.Context, id int32) (Report, error) {
 		&i.ReviewedBy,
 		&i.CreatedAt,
 		&i.ReviewedAt,
+		&i.UploaderPubkey,
+		&i.UploadedAt,
+		&i.BlobSize,
+		&i.BlobType,
 	)
 	return i, err
 }
@@ -150,8 +158,22 @@ func (q *Queries) HasCSAMReport(ctx context.Context, blobHash string) (bool, err
 	return has_report, err
 }
 
+const hasPendingCSAMReport = `-- name: HasPendingCSAMReport :one
+SELECT EXISTS(
+    SELECT 1 FROM reports r WHERE lower(r.blob_hash) = $1 AND r.reason = 'csam' AND r.status = 'pending'
+) as pending
+`
+
+// While true, deletes of the file are held back.
+func (q *Queries) HasPendingCSAMReport(ctx context.Context, blobHash string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasPendingCSAMReport, blobHash)
+	var pending bool
+	err := row.Scan(&pending)
+	return pending, err
+}
+
 const listAllReports = `-- name: ListAllReports :many
-SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at
+SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type
 FROM reports
 ORDER BY created_at DESC
 LIMIT $1 OFFSET $2
@@ -183,6 +205,56 @@ func (q *Queries) ListAllReports(ctx context.Context, arg ListAllReportsParams) 
 			&i.ReviewedBy,
 			&i.CreatedAt,
 			&i.ReviewedAt,
+			&i.UploaderPubkey,
+			&i.UploadedAt,
+			&i.BlobSize,
+			&i.BlobType,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCSAMAlerts = `-- name: ListCSAMAlerts :many
+SELECT id, status, reviewed_at,
+       EXISTS(SELECT 1 FROM blobs b WHERE b.hash = lower(reports.blob_hash)) AS has_file
+FROM reports
+WHERE (reason = 'csam' AND status = 'pending')
+   OR (status = 'preserved' AND reviewed_at > $1)
+ORDER BY id
+LIMIT 1000
+`
+
+type ListCSAMAlertsRow struct {
+	ID         int32
+	Status     string
+	ReviewedAt sql.NullInt64
+	HasFile    bool
+}
+
+// Reports somebody must know about: open ones, and those preserved since $1.
+func (q *Queries) ListCSAMAlerts(ctx context.Context, reviewedAt sql.NullInt64) ([]ListCSAMAlertsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listCSAMAlerts, reviewedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCSAMAlertsRow
+	for rows.Next() {
+		var i ListCSAMAlertsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.ReviewedAt,
+			&i.HasFile,
 		); err != nil {
 			return nil, err
 		}
@@ -198,7 +270,7 @@ func (q *Queries) ListAllReports(ctx context.Context, arg ListAllReportsParams) 
 }
 
 const listPendingReports = `-- name: ListPendingReports :many
-SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at
+SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type
 FROM reports
 WHERE status = 'pending'
 ORDER BY created_at ASC
@@ -231,6 +303,10 @@ func (q *Queries) ListPendingReports(ctx context.Context, arg ListPendingReports
 			&i.ReviewedBy,
 			&i.CreatedAt,
 			&i.ReviewedAt,
+			&i.UploaderPubkey,
+			&i.UploadedAt,
+			&i.BlobSize,
+			&i.BlobType,
 		); err != nil {
 			return nil, err
 		}
@@ -246,7 +322,7 @@ func (q *Queries) ListPendingReports(ctx context.Context, arg ListPendingReports
 }
 
 const listReportsByBlobHash = `-- name: ListReportsByBlobHash :many
-SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at
+SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type
 FROM reports
 WHERE blob_hash = $1
 ORDER BY created_at DESC
@@ -273,6 +349,10 @@ func (q *Queries) ListReportsByBlobHash(ctx context.Context, blobHash string) ([
 			&i.ReviewedBy,
 			&i.CreatedAt,
 			&i.ReviewedAt,
+			&i.UploaderPubkey,
+			&i.UploadedAt,
+			&i.BlobSize,
+			&i.BlobType,
 		); err != nil {
 			return nil, err
 		}
@@ -288,7 +368,7 @@ func (q *Queries) ListReportsByBlobHash(ctx context.Context, blobHash string) ([
 }
 
 const listReportsByStatus = `-- name: ListReportsByStatus :many
-SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at
+SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type
 FROM reports
 WHERE status = $1
 ORDER BY created_at DESC
@@ -322,6 +402,10 @@ func (q *Queries) ListReportsByStatus(ctx context.Context, arg ListReportsByStat
 			&i.ReviewedBy,
 			&i.CreatedAt,
 			&i.ReviewedAt,
+			&i.UploaderPubkey,
+			&i.UploadedAt,
+			&i.BlobSize,
+			&i.BlobType,
 		); err != nil {
 			return nil, err
 		}
@@ -348,6 +432,21 @@ func (q *Queries) MarkReportCSAM(ctx context.Context, id int32) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const snapshotReportedBlob = `-- name: SnapshotReportedBlob :exec
+UPDATE reports
+SET uploader_pubkey = (SELECT b.pubkey FROM blobs b WHERE b.hash = lower(reports.blob_hash)),
+    uploaded_at = (SELECT b.created FROM blobs b WHERE b.hash = lower(reports.blob_hash)),
+    blob_size = (SELECT b.size FROM blobs b WHERE b.hash = lower(reports.blob_hash)),
+    blob_type = (SELECT b.type FROM blobs b WHERE b.hash = lower(reports.blob_hash))
+WHERE reports.id = $1 AND reports.uploader_pubkey IS NULL
+`
+
+// Copies who uploaded the file, when, its size and type into the report.
+func (q *Queries) SnapshotReportedBlob(ctx context.Context, id int32) error {
+	_, err := q.db.ExecContext(ctx, snapshotReportedBlob, id)
+	return err
 }
 
 const updateReportStatus = `-- name: UpdateReportStatus :execrows

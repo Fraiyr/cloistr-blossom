@@ -92,7 +92,14 @@ func TestSave_NoFileWithoutOwner_Postgres(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, exists, "the rival's object must survive the cleanup")
 	})
+	t.Run("deletes wait for an undecided report", func(t *testing.T) {
+		_, err := database.Exec(`TRUNCATE blobs, removed_blobs, reports CASCADE`)
+		require.NoError(t, err)
+		requireDeletesWaitForTheReport(t, database, db.New(database), local, blobs)
+	})
 	t.Run("preserved file survives every deletion", func(t *testing.T) {
+		_, err := database.Exec(`TRUNCATE blobs, removed_blobs, reports CASCADE`)
+		require.NoError(t, err)
 		requirePreservedSurvivesEverything(t, database, db.New(database), local, blobs)
 	})
 }

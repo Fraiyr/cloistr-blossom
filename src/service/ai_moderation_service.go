@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -445,7 +446,10 @@ func (s *aiModerationService) ReviewQuarantinedBlob(ctx context.Context, hash st
 				reason = fmt.Sprintf("AI moderation: %s (%.0f%% confidence)",
 					qb.ScanResult.Detections[0].Category,
 					qb.ScanResult.Detections[0].Confidence)
-				reason = evidenceReason(qb.ScanResult.Detections, reason)
+				if isCSAM(qb.ScanResult.Detections) {
+					// Keeps the file until a person has decided on the report.
+					s.reportCSAM(ctx, hash, qb.ScanResult.Detections)
+				}
 			}
 			_ = s.moderation.AddRemovedBlob(ctx, hash, reason, reviewerPubkey, 0)
 		}
@@ -603,13 +607,16 @@ func (s *aiModerationService) processQueueItem(ctx context.Context, item *core.S
 	case core.ScanActionBlock:
 		// "blocklist" means the hash was already on the removed list, with the
 		// reason it was put there for; the scan itself found nothing.
-		if s.moderation != nil && result.Provider != "blocklist" {
+		if s.moderation != nil && result.Provider != "blocklist" && isCSAM(result.Detections) {
+			// A match is a suspicion: a person decides on the report. Until
+			// then nothing about the file can be deleted.
+			s.reportCSAM(ctx, item.Hash, result.Detections)
+		} else if s.moderation != nil && result.Provider != "blocklist" {
 			reason := "AI moderation: auto-blocked"
 			if len(result.Detections) > 0 {
 				reason = fmt.Sprintf("AI moderation: %s (%.0f%%)",
 					result.Detections[0].Category,
 					result.Detections[0].Confidence)
-				reason = evidenceReason(result.Detections, reason)
 			}
 			_ = s.moderation.AddRemovedBlob(ctx, item.Hash, reason, "system", 0)
 		}
@@ -633,15 +640,16 @@ func (s *aiModerationService) processQueueItem(ctx context.Context, item *core.S
 	s.queueItems.Delete(item.ID)
 }
 
-// evidenceReason returns the removed-list reason that preserves a file when any
-// detection is in the csam category, and reason otherwise.
-func evidenceReason(detections []core.ContentDetection, reason string) string {
-	for _, d := range detections {
-		if core.IsCriticalCategory(d.Category) {
-			return string(core.ReportReasonCSAM)
-		}
+func isCSAM(detections []core.ContentDetection) bool {
+	return slices.ContainsFunc(detections, func(d core.ContentDetection) bool { return core.IsCriticalCategory(d.Category) })
+}
+
+// reportCSAM files a report for a scan match.
+func (s *aiModerationService) reportCSAM(ctx context.Context, hash string, detections []core.ContentDetection) {
+	details := fmt.Sprintf("Automatic scan match: %v", detections)
+	if _, err := s.moderation.CreateReport(ctx, "system", hash, "", core.ReportReasonCSAM, details); err != nil {
+		s.log.Error("could not file a report for a scan match", zap.Error(err))
 	}
-	return reason
 }
 
 // Stop stops the workers.

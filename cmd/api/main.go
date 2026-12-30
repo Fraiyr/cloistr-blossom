@@ -134,6 +134,9 @@ func updateMetricsPeriodically(ctx context.Context, services core.Services) {
 }
 
 func updateMetrics(ctx context.Context, services core.Services) {
+	// A failure shows as an old refresh time, which has its own alert.
+	_ = services.Moderation().RefreshReportMetrics(ctx)
+
 	stats, err := services.Stats().Get(ctx)
 	if err != nil {
 		return
