@@ -657,6 +657,12 @@ func mediaMirrorConfigFromYAML(conf *config.Config) core.MediaMirrorConfig {
 	return cfg
 }
 
+// OpenStorageBackend opens the storage backend the config names, as the
+// server does. For one-off tools.
+func OpenStorageBackend(ctx context.Context, conf *config.Config, log *zap.Logger) (storage.StorageBackend, error) {
+	return initStorageBackend(ctx, conf, log)
+}
+
 // initStorageBackend creates the appropriate storage backend based on config.
 func initStorageBackend(ctx context.Context, conf *config.Config, log *zap.Logger) (storage.StorageBackend, error) {
 	switch conf.Storage.Backend {
