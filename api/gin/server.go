@@ -24,7 +24,8 @@ func NewHTTPServer(addr string, handler http.Handler) *http.Server {
 }
 
 // shutdownGrace is how long running requests get to finish once the process is
-// told to stop. It must stay under the pod's termination grace period (30 s).
+// told to stop. The pod's termination grace period must cover it plus the
+// preStop pause before it (cloistr-config: 30 s + 25 s, within 75 s).
 const shutdownGrace = 25 * time.Second
 
 // ServeUntil serves on ln until ctx ends, then stops accepting connections and

@@ -199,6 +199,10 @@ func (m *mockModerationService) ReportedBlobOwners(context.Context, int32) ([]st
 	return nil, nil
 }
 
+func (m *mockModerationService) OwnerDeletions(context.Context, int32) ([]core.OwnerDeletion, error) {
+	return nil, nil
+}
+
 func (m *mockModerationService) RefreshReportMetrics(context.Context) error { return nil }
 
 func (m *mockModerationService) MarkReportCSAM(ctx context.Context, id int32) error { return nil }

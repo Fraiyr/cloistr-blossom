@@ -110,3 +110,14 @@ UPDATE blobs
 SET shown_created = $2, shown_type = $3, expires_at = NULL
 WHERE blobs.hash = $1
   AND NOT EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash AND br.deleted_at IS NULL);
+
+-- name: RecordMediaDerivation :exec
+INSERT INTO media_derivations (original_hash, processed_hash, created_at)
+VALUES ($1, $2, $3)
+ON CONFLICT (original_hash, processed_hash) DO NOTHING;
+
+-- name: ListMediaDerivations :many
+-- Every pair a hash is part of, as original or as processed copy.
+SELECT original_hash, processed_hash
+FROM media_derivations
+WHERE original_hash = $1 OR processed_hash = $1;

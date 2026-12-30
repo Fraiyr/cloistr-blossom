@@ -11,6 +11,7 @@ database:
   #   password: ${POSTGRES_PASSWORD}
   #   database: blossom
   #   ssl_mode: prefer
+  #   max_open_conns: 5   # per process
 
 # Legacy field - use database.sqlite.path instead (backwards compatible)
 db_path: "db/database.sqlite3"
@@ -507,6 +508,7 @@ allowed_mime_types:
 # moderation:
 #   # Hide a file from everyone as soon as a csam report about it is filed.
 #   # Off: it stays visible until a person acts. Anybody can file a report.
+#   # Not ready to be turned on: see ModerationConfig for what is missing.
 #   hide_reported_csam: false
 #   # Days after which a deleted file with an undecided csam report is really
 #   # deleted. 0: never, a person must decide. Get legal advice before setting it.

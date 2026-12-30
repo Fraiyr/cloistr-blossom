@@ -102,6 +102,20 @@ func (q *Queries) DeleteHeldReference(ctx context.Context, arg DeleteHeldReferen
 	return result.RowsAffected()
 }
 
+const forgetTakenBackDeletions = `-- name: ForgetTakenBackDeletions :exec
+DELETE FROM taken_back_deletions
+WHERE taken_back_deletions.hash = $1
+  AND NOT EXISTS (
+    SELECT 1 FROM reports r WHERE lower(r.blob_hash) = taken_back_deletions.hash AND r.reason = 'csam' AND r.status <> 'dismissed'
+  )
+`
+
+// Once no csam report about the file is left, the note has no purpose.
+func (q *Queries) ForgetTakenBackDeletions(ctx context.Context, hash string) error {
+	_, err := q.db.ExecContext(ctx, forgetTakenBackDeletions, hash)
+	return err
+}
+
 const getBlobReference = `-- name: GetBlobReference :one
 SELECT pubkey, hash, created, deleted_at
 FROM blob_references
@@ -364,4 +378,65 @@ func (q *Queries) ListHeldDeletions(ctx context.Context, arg ListHeldDeletionsPa
 		return nil, err
 	}
 	return items, nil
+}
+
+const listOwnerDeletions = `-- name: ListOwnerDeletions :many
+SELECT t.pubkey, t.deleted_at, t.taken_back_at
+FROM taken_back_deletions t
+WHERE t.hash = $1
+UNION ALL
+SELECT br.pubkey, CAST(COALESCE(br.deleted_at, 0) AS BIGINT), CAST(0 AS BIGINT)
+FROM blob_references br
+WHERE br.hash = $1 AND br.deleted_at IS NOT NULL
+ORDER BY 2
+`
+
+type ListOwnerDeletionsRow struct {
+	Pubkey      string
+	DeletedAt   int64
+	TakenBackAt int64
+}
+
+// Every time an owner deleted the file while it was reported. taken_back_at is
+// 0 for a delete that still stands.
+func (q *Queries) ListOwnerDeletions(ctx context.Context, hash string) ([]ListOwnerDeletionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOwnerDeletions, hash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOwnerDeletionsRow
+	for rows.Next() {
+		var i ListOwnerDeletionsRow
+		if err := rows.Scan(&i.Pubkey, &i.DeletedAt, &i.TakenBackAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const noteTakenBackDeletion = `-- name: NoteTakenBackDeletion :exec
+INSERT INTO taken_back_deletions (hash, pubkey, deleted_at, taken_back_at)
+SELECT br.hash, br.pubkey, br.deleted_at, CAST($3 AS BIGINT)
+FROM blob_references br
+WHERE br.pubkey = $1 AND br.hash = $2 AND br.deleted_at IS NOT NULL
+`
+
+type NoteTakenBackDeletionParams struct {
+	Pubkey  string
+	Hash    string
+	Column3 int64
+}
+
+// Called before an owner's delete is taken back; does nothing when there is none.
+func (q *Queries) NoteTakenBackDeletion(ctx context.Context, arg NoteTakenBackDeletionParams) error {
+	_, err := q.db.ExecContext(ctx, noteTakenBackDeletion, arg.Pubkey, arg.Hash, arg.Column3)
+	return err
 }

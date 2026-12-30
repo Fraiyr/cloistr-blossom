@@ -214,3 +214,26 @@ func (s *S3Storage) GetPublicURL(hash string) string {
 func (s *S3Storage) SupportsPresignedURLs() bool {
 	return s.presigner != nil
 }
+
+// DeletePrefix lists and removes every object under a prefix.
+func (s *S3Storage) DeletePrefix(ctx context.Context, prefix string) error {
+	if !validPrefix(prefix) {
+		return fmt.Errorf("delete prefix: invalid prefix %q", prefix)
+	}
+	pages := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{
+		Bucket: aws.String(s.bucket),
+		Prefix: aws.String(s.objectKey(prefix)),
+	})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return fmt.Errorf("list S3 prefix: %w", err)
+		}
+		for _, object := range page.Contents {
+			if _, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(s.bucket), Key: object.Key}); err != nil {
+				return fmt.Errorf("delete S3 object: %w", err)
+			}
+		}
+	}
+	return nil
+}

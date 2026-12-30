@@ -267,3 +267,17 @@ CREATE TABLE IF NOT EXISTS admin_token_key (
     id  INTEGER PRIMARY KEY CHECK (id = 1),
     key TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS media_derivations (
+    original_hash  TEXT NOT NULL,
+    processed_hash TEXT NOT NULL,
+    created_at     BIGINT NOT NULL,
+    PRIMARY KEY (original_hash, processed_hash)
+);
+
+CREATE TABLE IF NOT EXISTS taken_back_deletions (
+    hash          TEXT NOT NULL,
+    pubkey        TEXT NOT NULL,
+    deleted_at    BIGINT NOT NULL,
+    taken_back_at BIGINT NOT NULL
+);

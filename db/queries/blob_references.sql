@@ -105,3 +105,30 @@ WHERE blob_references.pubkey = $1 AND blob_references.hash = $2
   AND NOT EXISTS (
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = blob_references.hash AND rb.reason = 'csam'
   );
+
+-- name: NoteTakenBackDeletion :exec
+-- Called before an owner's delete is taken back; does nothing when there is none.
+INSERT INTO taken_back_deletions (hash, pubkey, deleted_at, taken_back_at)
+SELECT br.hash, br.pubkey, br.deleted_at, CAST($3 AS BIGINT)
+FROM blob_references br
+WHERE br.pubkey = $1 AND br.hash = $2 AND br.deleted_at IS NOT NULL;
+
+-- name: ListOwnerDeletions :many
+-- Every time an owner deleted the file while it was reported. taken_back_at is
+-- 0 for a delete that still stands.
+SELECT t.pubkey, t.deleted_at, t.taken_back_at
+FROM taken_back_deletions t
+WHERE t.hash = $1
+UNION ALL
+SELECT br.pubkey, CAST(COALESCE(br.deleted_at, 0) AS BIGINT), CAST(0 AS BIGINT)
+FROM blob_references br
+WHERE br.hash = $1 AND br.deleted_at IS NOT NULL
+ORDER BY 2;
+
+-- name: ForgetTakenBackDeletions :exec
+-- Once no csam report about the file is left, the note has no purpose.
+DELETE FROM taken_back_deletions
+WHERE taken_back_deletions.hash = $1
+  AND NOT EXISTS (
+    SELECT 1 FROM reports r WHERE lower(r.blob_hash) = taken_back_deletions.hash AND r.reason = 'csam' AND r.status <> 'dismissed'
+  );

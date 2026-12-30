@@ -121,6 +121,12 @@ type KnownServer struct {
 	LastCheck sql.NullInt64
 }
 
+type MediaDerivation struct {
+	OriginalHash  string
+	ProcessedHash string
+	CreatedAt     int64
+}
+
 type MimeType struct {
 	Extension string
 	MimeType  string
@@ -177,6 +183,13 @@ type Report struct {
 	UploadedAt     sql.NullInt64
 	BlobSize       sql.NullInt64
 	BlobType       sql.NullString
+}
+
+type TakenBackDeletion struct {
+	Hash        string
+	Pubkey      string
+	DeletedAt   int64
+	TakenBackAt int64
 }
 
 type TransparencyStat struct {
