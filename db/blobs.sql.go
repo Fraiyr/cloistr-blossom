@@ -62,6 +62,49 @@ func (q *Queries) GetBlobFromHash(ctx context.Context, hash string) (Blob, error
 	return i, err
 }
 
+const getBlobMetaFromHash = `-- name: GetBlobMetaFromHash :one
+SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
+       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
+FROM blobs b
+WHERE b.hash = $1
+LIMIT 1
+`
+
+type GetBlobMetaFromHashRow struct {
+	Pubkey          string
+	Hash            string
+	Type            string
+	Size            int64
+	Created         int64
+	EncryptionMode  string
+	EncryptedDek    sql.NullString
+	EncryptionNonce sql.NullString
+	OriginalSize    sql.NullInt64
+	RefCount        int32
+	ExpiresAt       sql.NullInt64
+}
+
+// Everything but the content. Lookups that need only the record (exists,
+// descriptor, the dedup check on save) must not read the bytes.
+func (q *Queries) GetBlobMetaFromHash(ctx context.Context, hash string) (GetBlobMetaFromHashRow, error) {
+	row := q.db.QueryRowContext(ctx, getBlobMetaFromHash, hash)
+	var i GetBlobMetaFromHashRow
+	err := row.Scan(
+		&i.Pubkey,
+		&i.Hash,
+		&i.Type,
+		&i.Size,
+		&i.Created,
+		&i.EncryptionMode,
+		&i.EncryptedDek,
+		&i.EncryptionNonce,
+		&i.OriginalSize,
+		&i.RefCount,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const getBlobRefCount = `-- name: GetBlobRefCount :one
 SELECT ref_count
 FROM blobs
@@ -76,28 +119,43 @@ func (q *Queries) GetBlobRefCount(ctx context.Context, hash string) (int32, erro
 }
 
 const getBlobsFromPubkey = `-- name: GetBlobsFromPubkey :many
-SELECT b.pubkey, b.hash, b.type, b.size, b.blob, b.created, b.encryption_mode, b.encrypted_dek, b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
+SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
+       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
 FROM blobs b
 INNER JOIN blob_references br ON b.hash = br.hash
 WHERE br.pubkey = $1
 `
 
-// Get all blobs owned by a user via the blob_references table
-func (q *Queries) GetBlobsFromPubkey(ctx context.Context, pubkey string) ([]Blob, error) {
+type GetBlobsFromPubkeyRow struct {
+	Pubkey          string
+	Hash            string
+	Type            string
+	Size            int64
+	Created         int64
+	EncryptionMode  string
+	EncryptedDek    sql.NullString
+	EncryptionNonce sql.NullString
+	OriginalSize    sql.NullInt64
+	RefCount        int32
+	ExpiresAt       sql.NullInt64
+}
+
+// Get all blobs owned by a user via the blob_references table. Metadata
+// only: listing must not read every file's content.
+func (q *Queries) GetBlobsFromPubkey(ctx context.Context, pubkey string) ([]GetBlobsFromPubkeyRow, error) {
 	rows, err := q.db.QueryContext(ctx, getBlobsFromPubkey, pubkey)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Blob
+	var items []GetBlobsFromPubkeyRow
 	for rows.Next() {
-		var i Blob
+		var i GetBlobsFromPubkeyRow
 		if err := rows.Scan(
 			&i.Pubkey,
 			&i.Hash,
 			&i.Type,
 			&i.Size,
-			&i.Blob,
 			&i.Created,
 			&i.EncryptionMode,
 			&i.EncryptedDek,

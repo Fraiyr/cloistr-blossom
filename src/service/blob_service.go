@@ -196,6 +196,24 @@ func (r *blobService) Save(
 	}, nil
 }
 
+// blobFromMeta is a blob row without its content, for code that takes the
+// full row type.
+func blobFromMeta(m db.GetBlobMetaFromHashRow) db.Blob {
+	return db.Blob{
+		Pubkey:          m.Pubkey,
+		Hash:            m.Hash,
+		Type:            m.Type,
+		Size:            m.Size,
+		Created:         m.Created,
+		EncryptionMode:  m.EncryptionMode,
+		EncryptedDek:    m.EncryptedDek,
+		EncryptionNonce: m.EncryptionNonce,
+		OriginalSize:    m.OriginalSize,
+		RefCount:        m.RefCount,
+		ExpiresAt:       m.ExpiresAt,
+	}
+}
+
 // lookupError sorts a failed metadata read: no row means the blob is not
 // stored; anything else means the database could not answer, which callers
 // must not report as not found.
@@ -209,7 +227,7 @@ func lookupError(sha256 string, err error) error {
 // Exists reports whether a blob row exists. A missing row is (false, nil);
 // an error means the answer is unknown.
 func (r *blobService) Exists(ctx context.Context, sha256 string) (bool, error) {
-	_, err := r.queries.GetBlobFromHash(ctx, sha256)
+	_, err := r.queries.GetBlobMetaFromHash(ctx, sha256)
 	if err == nil {
 		return true, nil
 	}
@@ -220,10 +238,11 @@ func (r *blobService) Exists(ctx context.Context, sha256 string) (bool, error) {
 }
 
 func (r *blobService) GetDescriptor(ctx context.Context, sha256 string) (*core.Blob, error) {
-	dbBlob, err := r.queries.GetBlobFromHash(ctx, sha256)
+	meta, err := r.queries.GetBlobMetaFromHash(ctx, sha256)
 	if err != nil {
 		return nil, lookupError(sha256, err)
 	}
+	dbBlob := blobFromMeta(meta)
 	blob := r.dbBlobIntoBlobDescriptor(dbBlob)
 	blob.Blob = nil
 	// Report the length GetFromHash serves: plaintext for server-side
@@ -293,14 +312,14 @@ func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blo
 }
 
 func (r *blobService) GetFromPubkey(ctx context.Context, pubkey string) ([]*core.Blob, error) {
-	dbBlobs, err := r.queries.GetBlobsFromPubkey(ctx, pubkey)
+	rows, err := r.queries.GetBlobsFromPubkey(ctx, pubkey)
 	if err != nil {
 		return nil, err
 	}
 
-	blobs := make([]*core.Blob, len(dbBlobs))
-	for i := range dbBlobs {
-		blobs[i] = r.dbBlobIntoBlobDescriptor(dbBlobs[i])
+	blobs := make([]*core.Blob, len(rows))
+	for i, row := range rows {
+		blobs[i] = r.dbBlobIntoBlobDescriptor(blobFromMeta(db.GetBlobMetaFromHashRow(row)))
 	}
 
 	return blobs, nil
@@ -581,7 +600,8 @@ func (r *blobService) SaveWithDedup(
 	}
 
 	// Check if blob already exists
-	existingBlob, err := r.queries.GetBlobFromHash(ctx, sha256)
+	existingMeta, err := r.queries.GetBlobMetaFromHash(ctx, sha256)
+	existingBlob := blobFromMeta(existingMeta)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		// Unknown is not absent: storing again on a failed read would race
 		// the existing row instead of referencing it.
