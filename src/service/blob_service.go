@@ -167,16 +167,33 @@ func (r *blobService) Save(
 	}, nil
 }
 
+// lookupError sorts a failed metadata read: no row means the blob is not
+// stored; anything else means the database could not answer, which callers
+// must not report as not found.
+func lookupError(sha256 string, err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("blob %s: %w: %w", sha256, core.ErrBlobNotFound, err)
+	}
+	return fmt.Errorf("blob %s: %w: %w", sha256, core.ErrBlobUnavailable, err)
+}
+
+// Exists reports whether a blob row exists. A missing row is (false, nil);
+// an error means the answer is unknown.
 func (r *blobService) Exists(ctx context.Context, sha256 string) (bool, error) {
 	_, err := r.queries.GetBlobFromHash(ctx, sha256)
-
-	return err == nil, err
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return false, lookupError(sha256, err)
 }
 
 func (r *blobService) GetDescriptor(ctx context.Context, sha256 string) (*core.Blob, error) {
 	dbBlob, err := r.queries.GetBlobFromHash(ctx, sha256)
 	if err != nil {
-		return nil, err
+		return nil, lookupError(sha256, err)
 	}
 	blob := r.dbBlobIntoBlobDescriptor(dbBlob)
 	blob.Blob = nil
@@ -191,21 +208,28 @@ func (r *blobService) GetDescriptor(ctx context.Context, sha256 string) (*core.B
 func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blob, error) {
 	dbBlob, err := r.queries.GetBlobFromHash(ctx, sha256)
 	if err != nil {
-		return nil, err
+		return nil, lookupError(sha256, err)
 	}
 
 	blob := r.dbBlobIntoBlobDescriptor(dbBlob)
 
-	// If we have a storage backend and the DB blob data is empty, fetch from storage
+	// If we have a storage backend and the DB blob data is empty, fetch from
+	// storage. A failed read is an error, never a blob with no bytes: callers
+	// would serve or copy the empty content as if it were the file.
 	if r.storage != nil && len(dbBlob.Blob) == 0 {
 		reader, err := r.storage.Get(ctx, sha256)
-		if err == nil {
-			defer reader.Close()
-			data, err := io.ReadAll(reader)
-			if err == nil {
-				blob.Blob = data
-			}
+		if errors.Is(err, storage.ErrBlobNotFound) {
+			return nil, fmt.Errorf("blob %s: %w: %w", sha256, core.ErrBlobNotFound, err)
 		}
+		if err != nil {
+			return nil, fmt.Errorf("blob %s: %w: %w", sha256, core.ErrBlobUnavailable, err)
+		}
+		defer reader.Close()
+		data, err := io.ReadAll(reader)
+		if err != nil {
+			return nil, fmt.Errorf("blob %s: read content: %w: %w", sha256, core.ErrBlobUnavailable, err)
+		}
+		blob.Blob = data
 	}
 
 	// Decrypt if server-side encrypted. Without a key the stored bytes are
@@ -523,6 +547,11 @@ func (r *blobService) SaveWithDedup(
 ) (*core.Blob, bool, error) {
 	// Check if blob already exists
 	existingBlob, err := r.queries.GetBlobFromHash(ctx, sha256)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// Unknown is not absent: storing again on a failed read would race
+		// the existing row instead of referencing it.
+		return nil, false, lookupError(sha256, err)
+	}
 	if err == nil {
 		// Blob exists - check if user already has a reference.
 		//
@@ -623,6 +652,15 @@ func (r *blobService) ListReferenceOwners(ctx context.Context, sha256 string) ([
 // DeleteReference removes a user's reference to a blob.
 // If this was the last reference, the actual blob is deleted.
 func (r *blobService) DeleteReference(ctx context.Context, pubkey string, sha256 string) (bool, error) {
+	// Refuse before changing anything when the object store cannot be
+	// reached: removing the last reference would drop the record while the
+	// bytes stay behind with nothing pointing at them. A missing object is
+	// fine (the content is already gone), so only an error stops the delete.
+	if r.storage != nil {
+		if _, err := r.storage.Exists(ctx, sha256); err != nil {
+			return false, fmt.Errorf("blob %s: object store: %w: %w", sha256, core.ErrBlobUnavailable, err)
+		}
+	}
 	// One transaction, taking the blob row's lock first (the same order as
 	// addReference, so the two serialize and cannot deadlock):
 	//   - the reference DELETE decides whether this call removed anything, so

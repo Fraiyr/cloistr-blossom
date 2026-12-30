@@ -83,7 +83,13 @@ func UploadBlob(
 	// Check if blob hash has been removed (BUD-09 compliance)
 	// Removed blobs cannot be re-uploaded
 	if moderation := services.Moderation(); moderation != nil {
-		if removed, err := moderation.IsHashRemoved(ctx, hash); err == nil && removed {
+		removed, err := moderation.IsHashRemoved(ctx, hash)
+		if err != nil {
+			// Unknown is not "allowed": refuse rather than let a removed
+			// blob back in while the check cannot be answered.
+			return nil, fmt.Errorf("check removed hash: %w: %w", core.ErrBlobUnavailable, err)
+		}
+		if removed {
 			return nil, core.ErrHashRemoved
 		}
 	}

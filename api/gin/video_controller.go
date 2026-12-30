@@ -24,15 +24,21 @@ func startTranscode(
 
 		// Check if blob exists
 		exists, err := services.Blob().Exists(ctx.Request.Context(), hash)
-		if err != nil || !exists {
+		if err != nil {
+			abortLookupUnavailable(ctx)
+			return
+		}
+		if !exists {
 			clerrors.NotFound(clerrors.CodeResourceNotFound, "blob not found").Abort(ctx)
 			return
 		}
 
 		// Get blob to check mime type
-		blob, err := services.Blob().GetFromHash(ctx.Request.Context(), hash)
+		blob, err := services.Blob().GetDescriptor(ctx.Request.Context(), hash)
 		if err != nil {
-			clerrors.NotFound(clerrors.CodeResourceNotFound, "blob not found").Abort(ctx)
+			if !abortOnLookupFailure(ctx, err) {
+				abortLookupUnavailable(ctx)
+			}
 			return
 		}
 

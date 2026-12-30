@@ -1,6 +1,7 @@
 package gin
 
 import (
+	"errors"
 	"fmt"
 	clerrors "git.aegis-hq.xyz/coldforge/cloistr-common/errors"
 	"io"
@@ -127,6 +128,10 @@ func uploadBlob(
 		)
 		if err != nil {
 			metrics.UploadsTotal.WithLabelValues("error", string(encryptionMode)).Inc()
+			if errors.Is(err, core.ErrBlobUnavailable) {
+				abortLookupUnavailable(ctx)
+				return
+			}
 			clerrors.BadRequest(clerrors.CodeUploadFailed, err.Error()).Abort(ctx)
 			return
 		}
@@ -172,7 +177,8 @@ func listBlobs(
 				filter,
 			)
 			if err != nil {
-				clerrors.BadRequest(clerrors.CodeInvalidInput, err.Error()).Abort(ctx)
+				// Filters are parsed above; a failure here is the database.
+				abortLookupUnavailable(ctx)
 				return
 			}
 
@@ -191,7 +197,8 @@ func listBlobs(
 			pubkey,
 		)
 		if err != nil {
-			clerrors.BadRequest(clerrors.CodeInvalidInput, err.Error()).Abort(ctx)
+			// An unreadable list is not an empty one, nor the caller's fault.
+			abortLookupUnavailable(ctx)
 			return
 		}
 
@@ -276,6 +283,9 @@ func deleteBlob(
 			ctx.Param("hash"),
 			ctx.GetString("x"),
 		); err != nil {
+			if abortOnLookupFailure(ctx, err) {
+				return
+			}
 			clerrors.BadRequest(clerrors.CodeInvalidInput, err.Error()).Abort(ctx)
 			return
 		}

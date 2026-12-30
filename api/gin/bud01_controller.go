@@ -141,6 +141,32 @@ func redirectToCDN(ctx *gin.Context, services core.Services, hash string) bool {
 	return true
 }
 
+// lookupRetryAfterSeconds is the Retry-After sent when a blob lookup fails
+// because the database or object store could not be reached.
+const lookupRetryAfterSeconds = 5
+
+// abortLookupUnavailable answers 503 with Retry-After for a lookup that failed
+// for any reason other than the blob being absent. The message is fixed so no
+// internal error text (addresses, driver messages) reaches the client.
+func abortLookupUnavailable(ctx *gin.Context) {
+	clerrors.ServiceUnavailable(clerrors.CodeServiceUnavailable,
+		"storage is temporarily unavailable; try again shortly", lookupRetryAfterSeconds).Abort(ctx)
+}
+
+// abortOnLookupFailure answers for err when it is a lookup failure and reports
+// whether it did: 503 for core.ErrBlobUnavailable, 404 for core.ErrBlobNotFound.
+func abortOnLookupFailure(ctx *gin.Context, err error) bool {
+	switch {
+	case errors.Is(err, core.ErrBlobUnavailable):
+		abortLookupUnavailable(ctx)
+	case errors.Is(err, core.ErrBlobNotFound):
+		clerrors.NotFound(clerrors.CodeResourceNotFound, core.ErrBlobNotFound.Error()).Abort(ctx)
+	default:
+		return false
+	}
+	return true
+}
+
 func getBlob(
 	services core.Services,
 ) gin.HandlerFunc {
@@ -193,6 +219,13 @@ func getBlob(
 			clerrors.InternalError(clerrors.CodeDownloadFailed, err.Error()).Abort(ctx)
 			return
 		}
+		if err != nil && !errors.Is(err, core.ErrBlobNotFound) {
+			// The database or object store could not answer. That is not
+			// "gone": a client told 404 would offer to forget the file.
+			metrics.DownloadsTotal.WithLabelValues("error").Inc()
+			abortLookupUnavailable(ctx)
+			return
+		}
 		if err != nil {
 			// Check federation for fallback URLs
 			if federation := services.Federation(); federation != nil && federation.IsEnabled() {
@@ -206,10 +239,8 @@ func getBlob(
 				}
 			}
 
-			// bud01.GetBlob reports every lookup failure as not found,
-			// matching HEAD.
 			metrics.DownloadsTotal.WithLabelValues("error").Inc()
-			clerrors.NotFound(clerrors.CodeResourceNotFound, err.Error()).Abort(ctx)
+			clerrors.NotFound(clerrors.CodeResourceNotFound, core.ErrBlobNotFound.Error()).Abort(ctx)
 			return
 		}
 
@@ -282,8 +313,13 @@ func hasBlob(
 			services,
 			hash,
 		)
-		if err != nil {
+		if errors.Is(err, core.ErrBlobNotFound) {
 			ctx.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			ctx.Header("Retry-After", strconv.Itoa(lookupRetryAfterSeconds))
+			ctx.AbortWithStatus(http.StatusServiceUnavailable)
 			return
 		}
 

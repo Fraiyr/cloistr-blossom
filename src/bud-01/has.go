@@ -14,7 +14,7 @@ func GetBlobDescriptor(
 ) (*core.Blob, error) {
 	blob, err := services.Blob().GetDescriptor(ctx, hash)
 	if err != nil {
-		return nil, core.ErrBlobNotFound
+		return nil, classifyLookupError(err)
 	}
 
 	return blob, nil
