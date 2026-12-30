@@ -43,4 +43,7 @@ func TestTusOwner_OtherKeyCannotPatchOrHead(t *testing.T) {
 	has, err := shared.blobs.HasReference(context.Background(), tusOwnerPK, sha256Hex(data))
 	require.NoError(t, err)
 	assert.True(t, has, "stored and owned by the creator")
+	parts, err := shared.store.ReadAll(context.Background(), id)
+	require.NoError(t, err)
+	assert.Empty(t, parts, "the parts are gone by the time the client has its answer")
 }
