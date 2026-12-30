@@ -396,3 +396,57 @@ func TestCarryOutHeldDeletions_StoreDown(t *testing.T) {
 	require.Equal(t, 1, n)
 	require.Zero(t, countRows(t, database, "blobs"))
 }
+
+// The report keeps the fact that an owner deleted the file and took it back.
+func TestOwnerDeletions_AreNotedForTheReport(t *testing.T) {
+	database, queries, _, blobs := removalEnv(t)
+	ctx := context.Background()
+	mod, err := NewModerationService(queries, blobs, nil, zap.NewNop())
+	require.NoError(t, err)
+	_, err = saveRm(ctx, blobs, rmAlice)
+	require.NoError(t, err)
+	report, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
+	require.NoError(t, err)
+	_, err = blobs.DeleteReference(ctx, rmAlice, rmHash)
+	require.NoError(t, err)
+	_, err = saveRm(ctx, blobs, rmAlice)
+	require.NoError(t, err)
+	_, err = saveRm(ctx, blobs, rmBob)
+	require.NoError(t, err)
+	_, err = blobs.DeleteReference(ctx, rmBob, rmHash)
+	require.NoError(t, err)
+
+	got, err := mod.OwnerDeletions(ctx, report.ID)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	byKey := map[string]core.OwnerDeletion{got[0].Pubkey: got[0], got[1].Pubkey: got[1]}
+	require.NotZero(t, byKey[rmAlice].DeletedAt)
+	require.NotZero(t, byKey[rmAlice].TakenBackAt)
+	require.NotZero(t, byKey[rmBob].DeletedAt)
+	require.Zero(t, byKey[rmBob].TakenBackAt)
+
+	require.NoError(t, mod.ReviewReport(ctx, report.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+	require.Zero(t, countRows(t, database, "taken_back_deletions"), "a dismissed report leaves no trace of the owner")
+}
+
+func TestCleanUp_SparesAnOwnerlessFileWithAnUndecidedReport(t *testing.T) {
+	database, queries, store, blobs := removalEnv(t)
+	ctx := context.Background()
+	_, err := saveRm(ctx, blobs, rmAlice)
+	require.NoError(t, err)
+	mod, err := NewModerationService(queries, blobs, nil, zap.NewNop())
+	require.NoError(t, err)
+	report, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
+	require.NoError(t, err)
+	_, err = database.Exec(`DELETE FROM blob_references`)
+	require.NoError(t, err)
+	gc := &gcService{rawDB: database, queries: queries, storage: store, log: zap.NewNop()}
+	res, err := gc.deleteOwnerless(ctx, 10)
+	require.NoError(t, err)
+	require.Zero(t, res.Deleted)
+	requireEvidenceIntact(t, database, store, 0)
+	require.NoError(t, mod.ReviewReport(ctx, report.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+	res, err = gc.deleteOwnerless(ctx, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, res.Deleted)
+}

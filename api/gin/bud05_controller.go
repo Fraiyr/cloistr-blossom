@@ -144,6 +144,14 @@ func uploadMedia(
 		// Create URL for the processed blob
 		url := cdnBaseUrl + "/" + result.Hash
 
+		// Before the save, so that no processed file exists without the note of
+		// what it was made from.
+		if err := services.Blob().RecordDerivation(ctx.Request.Context(), originalHashStr, result.Hash); err != nil {
+			metrics.ErrorsTotal.WithLabelValues("media_save").Inc()
+			abortLookupUnavailable(ctx)
+			return
+		}
+
 		// Save the processed blob
 		created := time.Now().Unix()
 		// SaveWithDedup records the uploader as an owner, which is what puts

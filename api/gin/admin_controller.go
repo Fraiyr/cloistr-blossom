@@ -661,7 +661,8 @@ func outcomeMessage(action core.ReportAction, o *core.ReportOutcome) string {
 }
 
 // getReportOwners handles GET /admin/api/reports/:id/owners: every key that
-// uploaded the reported file, for the moderator to confirm before a ban.
+// uploaded the reported file, for the moderator to confirm before a ban, and
+// when any of them deleted it or took that back.
 func getReportOwners(services core.Services) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		id, err := strconv.ParseInt(ctx.Param("id"), 10, 32)
@@ -674,7 +675,12 @@ func getReportOwners(services core.Services) gin.HandlerFunc {
 			abortOnReportError(ctx, err)
 			return
 		}
-		ctx.JSON(http.StatusOK, gin.H{"owners": append([]string{}, owners...)})
+		deletions, err := services.Moderation().OwnerDeletions(ctx.Request.Context(), int32(id))
+		if err != nil {
+			abortOnReportError(ctx, err)
+			return
+		}
+		ctx.JSON(http.StatusOK, gin.H{"owners": append([]string{}, owners...), "deletions": deletions})
 	}
 }
 

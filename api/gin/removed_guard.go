@@ -31,3 +31,19 @@ func refuseRemovedHash(services core.Services) gin.HandlerFunc {
 		}
 	}
 }
+
+// refuseMissingFile guards what is made from a file (thumbnails, streams,
+// subtitles, torrents): it is served only while the file itself is. Some of it
+// comes from a cache or the object store and would otherwise outlive the file.
+// A removed or preserved file counts as missing.
+func refuseMissingFile(services core.Services) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		exists, err := services.Blob().Exists(ctx.Request.Context(), strings.ToLower(ctx.Param("hash")))
+		switch {
+		case err != nil:
+			abortLookupUnavailable(ctx)
+		case !exists:
+			clerrors.NotFound(clerrors.CodeResourceNotFound, core.ErrBlobNotFound.Error()).Abort(ctx)
+		}
+	}
+}

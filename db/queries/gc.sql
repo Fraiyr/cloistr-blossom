@@ -12,7 +12,8 @@
 -- ref_count column disagrees with the blob_references join table.
 --
 -- A preserved file (removed list, reason csam) is evidence and is never
--- counted, listed or deleted here, whoever owns it.
+-- counted, listed or deleted here, whoever owns it. Neither is one with an
+-- undecided csam report.
 
 -- name: CountZeroRefBlobs :one
 SELECT COUNT(*) AS count
@@ -27,7 +28,8 @@ WHERE NOT EXISTS (
 )
   AND NOT EXISTS (
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash AND rb.reason = 'csam'
-  );
+  )
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = b.hash AND r.reason = 'csam' AND r.status = 'pending');
 
 -- name: ListOwnerlessBlobs :many
 -- Blobs with no owner in blob_references, oldest first. Bounded by $1 so a
@@ -40,6 +42,7 @@ WHERE NOT EXISTS (
   AND NOT EXISTS (
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash AND rb.reason = 'csam'
   )
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = b.hash AND r.reason = 'csam' AND r.status = 'pending')
 ORDER BY b.created ASC
 LIMIT $1;
 

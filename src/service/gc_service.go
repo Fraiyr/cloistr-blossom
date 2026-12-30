@@ -184,7 +184,7 @@ func (s *gcService) deleteOwnerless(ctx context.Context, limit int) (*core.GCRec
 		// but not retried here (the row is already deleted); an orphaned storage
 		// object is what the future S3-anti-join sweep is meant to catch.
 		if s.storage != nil {
-			if err := s.storage.Delete(ctx, r.Hash); err != nil {
+			if err := removeObject(ctx, s.rawDB, s.queries, s.storage, r.Hash); err != nil {
 				s.log.Warn("gc: failed to delete ownerless blob from storage",
 					zap.String("hash", r.Hash),
 					zap.Error(err))

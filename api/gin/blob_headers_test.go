@@ -62,6 +62,10 @@ func (m *oneBlobStorage) GetFromHash(_ context.Context, sha256 string) (*core.Bl
 	return &b, nil
 }
 
+func (m *oneBlobStorage) Exists(_ context.Context, sha256 string) (bool, error) {
+	return sha256 == m.blob.Sha256, nil
+}
+
 func (m *oneBlobStorage) GetDescriptor(_ context.Context, sha256 string) (*core.Blob, error) {
 	if sha256 != m.blob.Sha256 {
 		return nil, core.ErrBlobNotFound

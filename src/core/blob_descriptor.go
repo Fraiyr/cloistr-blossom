@@ -157,6 +157,10 @@ type BlobStorage interface {
 	// returns ErrReferenceNotFound (or a database error) and nothing is owed.
 	DeleteReference(ctx context.Context, pubkey string, sha256 string) (bool, error)
 
+	// RecordDerivation notes that processed was made from original, which is
+	// not stored itself.
+	RecordDerivation(ctx context.Context, original, processed string) error
+
 	// CarryOutHeldDeletions finishes deletes that were held back by a csam
 	// report, once no such report is open.
 	CarryOutHeldDeletions(ctx context.Context) (int, error)

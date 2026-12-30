@@ -385,3 +385,34 @@ func TestRemove_OrdinaryReportStillDeletes(t *testing.T) {
 	require.Zero(t, n)
 	require.Equal(t, "actioned", e.getReport(id).Status)
 }
+
+// A deleted file must not live on in what was made from it.
+func TestDelete_CachedCopiesAreNotServedAfterwards(t *testing.T) {
+	e := newPreserveEnv(t)
+	paths := []string{"/" + e.hash + "?thumbnail=small", "/" + e.hash + "/thumb?w=150&h=150"}
+	for _, p := range paths {
+		require.Equal(t, http.StatusOK, e.call(http.MethodGet, p, nil).Code, p)
+	}
+	for _, sk := range []string{e.alice, e.bob} {
+		require.Equal(t, http.StatusOK, e.as(sk, "delete", http.MethodDelete, "/"+e.hash, nil).Code)
+	}
+	for _, p := range paths {
+		require.Equal(t, http.StatusNotFound, e.call(http.MethodGet, p, nil).Code, p)
+	}
+}
+
+// The original of PUT /media is not stored; the link to it is.
+func TestMedia_NotesWhatTheCopyWasMadeFrom(t *testing.T) {
+	e := newPreserveEnv(t)
+	w := e.as(e.alice, "media", http.MethodPut, "/media", e.data)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var original, processed string
+	require.NoError(t, e.db.QueryRow(`SELECT original_hash, processed_hash FROM media_derivations`).Scan(&original, &processed))
+	require.Equal(t, e.hash, original)
+	require.Contains(t, w.Body.String(), processed)
+	require.NotEqual(t, original, processed)
+
+	_, err := e.db.Exec(`DROP TABLE media_derivations`)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusServiceUnavailable, e.as(e.alice, "media", http.MethodPut, "/media", e.data).Code)
+}

@@ -273,6 +273,9 @@ func (s *moderationService) afterDismissal(ctx context.Context, id int32) {
 	if err := s.queries.ReleaseReportedBlob(ctx, strings.ToLower(report.BlobHash)); err != nil {
 		s.log.Error("could not show the file again", zap.Int32("report_id", id), zap.Error(err))
 	}
+	if err := s.queries.ForgetTakenBackDeletions(ctx, strings.ToLower(report.BlobHash)); err != nil {
+		s.log.Warn("could not drop the notes of a dismissed report", zap.Int32("report_id", id), zap.Error(err))
+	}
 	if _, err := s.blobService.CarryOutHeldDeletions(ctx); err != nil {
 		s.log.Warn("held deletions: will be retried", zap.Error(err))
 	}
@@ -468,6 +471,23 @@ func (s *moderationService) ReportedBlobOwners(ctx context.Context, reportID int
 		owners = append(owners, report.UploaderPubkey)
 	}
 	return owners, nil
+}
+
+// OwnerDeletions lists the deletes of the reported file by its owners.
+func (s *moderationService) OwnerDeletions(ctx context.Context, reportID int32) ([]core.OwnerDeletion, error) {
+	report, err := s.GetReport(ctx, reportID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.queries.ListOwnerDeletions(ctx, strings.ToLower(report.BlobHash))
+	if err != nil {
+		return nil, fmt.Errorf("list owner deletions: %w", err)
+	}
+	out := make([]core.OwnerDeletion, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, core.OwnerDeletion{Pubkey: row.Pubkey, DeletedAt: row.DeletedAt, TakenBackAt: row.TakenBackAt})
+	}
+	return out, nil
 }
 
 // checkBan refuses a ban that names nobody although owners are known, or that

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 )
 
 // LocalStorage implements StorageBackend using the local filesystem.
@@ -111,3 +112,22 @@ func (s *LocalStorage) Size(ctx context.Context, hash string) (int64, error) {
 	}
 	return info.Size(), nil
 }
+
+// DeletePrefix removes the directory a prefix names.
+func (s *LocalStorage) DeletePrefix(ctx context.Context, prefix string) error {
+	if !validPrefix(prefix) {
+		return fmt.Errorf("delete prefix: invalid prefix %q", prefix)
+	}
+	if err := os.RemoveAll(s.blobPath(prefix)); err != nil {
+		return fmt.Errorf("delete prefix: %w", err)
+	}
+	return nil
+}
+
+// validPrefix refuses anything that could reach beyond one file's own parts:
+// "<kind>/<64 hex characters>/" and nothing else.
+func validPrefix(prefix string) bool {
+	return prefixPattern.MatchString(prefix)
+}
+
+var prefixPattern = regexp.MustCompile(`^[a-z]{3,}/[a-f0-9]{64}/$`)

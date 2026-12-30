@@ -96,6 +96,14 @@ type Report struct {
 	BlobType       string
 }
 
+// OwnerDeletion is an owner deleting a file while it was reported.
+type OwnerDeletion struct {
+	Pubkey    string `json:"pubkey"`
+	DeletedAt int64  `json:"deleted_at"`
+	// TakenBackAt is when the owner uploaded the file again; 0 if not.
+	TakenBackAt int64 `json:"taken_back_at,omitempty"`
+}
+
 // ReportOutcome is what acting on a report did.
 type ReportOutcome struct {
 	// Preserved: the file is hidden and kept instead of deleted.
@@ -205,6 +213,10 @@ type ModerationService interface {
 	// ReportedBlobOwners lists every key that uploaded the reported file, those
 	// who have deleted it since included.
 	ReportedBlobOwners(ctx context.Context, reportID int32) ([]string, error)
+
+	// OwnerDeletions lists the deletes of the reported file by its owners since
+	// it was reported, those taken back included.
+	OwnerDeletions(ctx context.Context, reportID int32) ([]OwnerDeletion, error)
 
 	// RefreshReportMetrics updates the metrics the report alerts are built on.
 	RefreshReportMetrics(ctx context.Context) error

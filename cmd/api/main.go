@@ -59,6 +59,8 @@ func main() {
 		Password: conf.Database.Postgres.Password,
 		Database: conf.Database.Postgres.Database,
 		SSLMode:  conf.Database.Postgres.SSLMode,
+
+		MaxOpenConns: conf.Database.Postgres.MaxOpenConns,
 	}
 
 	// For SQLite, use the path as DSN

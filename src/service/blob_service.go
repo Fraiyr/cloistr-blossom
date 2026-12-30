@@ -31,6 +31,8 @@ type blobService struct {
 	// undecidedLimit ends the wait for an undecided csam report. Zero, the
 	// default, means never (see setUndecidedReportLimit).
 	undecidedLimit time.Duration
+	// saveSlots limits concurrent saves (see maxConcurrentSaves).
+	saveSlots chan struct{}
 }
 
 // setUploadScreen installs the content scan. It is set after construction
@@ -81,6 +83,7 @@ func NewBlobService(
 		encryptor:  encryptor,
 		cdnBaseUrl: cdnBaseUrl,
 		log:        log,
+		saveSlots:  make(chan struct{}, maxConcurrentSaves),
 	}, nil
 }
 
@@ -196,7 +199,17 @@ var errAlreadyStored = errors.New("blob is already stored")
 
 // storeTimeout bounds one save. The content is already in memory by then, so
 // this is only the time the database and the object store take.
-const storeTimeout = 2 * time.Minute
+const storeTimeout = 30 * time.Second
+
+// maxConcurrentSaves is how many saves may write at once in this process.
+// Each holds a database connection while the object is written, and all
+// replicas together have about 10: without a limit, a burst of uploads against
+// a slow object store would leave none for reads.
+const maxConcurrentSaves = 2
+
+// saveSlotWait is how long a save waits for its turn. Then the client is told
+// to try again shortly (503 with Retry-After) instead of hanging.
+const saveSlotWait = 5 * time.Second
 
 // storeOwned writes a new file's record, its owner and its bytes as one step.
 // The record and the owner become visible together, at commit, and only after
@@ -207,6 +220,16 @@ const storeTimeout = 2 * time.Minute
 func (r *blobService) storeOwned(ctx context.Context, blob db.InsertBlobParams) error {
 	// The transaction stays open while the bytes are written, so an object
 	// store that hangs must not hold a database connection for good.
+	wait := time.NewTimer(saveSlotWait)
+	defer wait.Stop()
+	select {
+	case r.saveSlots <- struct{}{}:
+		defer func() { <-r.saveSlots }()
+	case <-wait.C:
+		return fmt.Errorf("too many saves at once: %w", core.ErrBlobUnavailable)
+	case <-ctx.Done():
+		return fmt.Errorf("waiting to save: %w: %w", core.ErrBlobUnavailable, ctx.Err())
+	}
 	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -238,43 +261,23 @@ func (r *blobService) storeOwned(ctx context.Context, blob db.InsertBlobParams) 
 	if r.storage != nil {
 		if err := r.storage.Put(ctx, blob.Hash, bytes.NewReader(blob.Blob), int64(len(blob.Blob))); err != nil {
 			_ = tx.Rollback()
-			r.discardObject(ctx, blob)
+			r.discardObject(ctx, blob.Hash)
 			return err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		r.discardObject(ctx, blob)
+		r.discardObject(ctx, blob.Hash)
 		return fmt.Errorf("commit: %w", err)
 	}
 	return nil
 }
 
 // discardObject removes the bytes of a save that failed after they may have
-// been written. It takes the hash again first, and leaves the object alone
-// when it cannot: someone else has stored the same bytes since, and the object
-// is theirs. It runs even when the client has gone.
-func (r *blobService) discardObject(ctx context.Context, blob db.InsertBlobParams) {
-	if r.storage == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	blob.Blob = []byte{} // the row is never committed; do not send the content
-	err := func() error {
-		tx, err := r.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback() // never committed: the insert is only the lock
-		rows, err := r.queries.WithTx(tx).InsertBlob(ctx, blob)
-		if err != nil || rows == 0 {
-			return err
-		}
-		return r.storage.Delete(ctx, blob.Hash)
-	}()
-	if err != nil {
+// been written.
+func (r *blobService) discardObject(ctx context.Context, hash string) {
+	if err := removeObject(ctx, r.db, r.queries, r.storage, hash); err != nil {
 		r.log.Warn("bytes of a failed save may remain in object storage, unlisted and not served",
-			zap.String("hash", blob.Hash),
+			zap.String("hash", hash),
 			zap.Error(err))
 	}
 }
@@ -654,14 +657,11 @@ func (r *blobService) DeleteFromHash(ctx context.Context, sha256 string) error {
 		}
 	}
 
-	// Delete from storage backend
-	if r.storage != nil {
-		if err := r.storage.Delete(ctx, sha256); err != nil {
-			r.log.Warn("failed to delete blob from storage backend",
-				zap.String("hash", sha256),
-				zap.Error(err))
-			// Don't return error - DB is source of truth
-		}
+	if err := removeObject(ctx, r.db, r.queries, r.storage, sha256); err != nil {
+		r.log.Warn("failed to delete blob from storage backend",
+			zap.String("hash", sha256),
+			zap.Error(err))
+		// Don't return error - DB is source of truth
 	}
 
 	return nil
@@ -906,8 +906,8 @@ func (r *blobService) dropReference(ctx context.Context, sha256 string, remove f
 		return false, fmt.Errorf("commit: %w", err)
 	}
 
-	if last && r.storage != nil {
-		if err := r.storage.Delete(ctx, sha256); err != nil {
+	if last {
+		if err := removeObject(ctx, r.db, r.queries, r.storage, sha256); err != nil {
 			// The reference and row are gone, so the caller still owes the
 			// credit (nil error). The orphaned bytes are left in storage.
 			r.log.Error("failed to delete blob bytes after last reference removed",
@@ -916,6 +916,18 @@ func (r *blobService) dropReference(ctx context.Context, sha256 string, remove f
 		}
 	}
 	return last, nil
+}
+
+// RecordDerivation notes that processed was made from original.
+func (r *blobService) RecordDerivation(ctx context.Context, original, processed string) error {
+	if err := r.queries.RecordMediaDerivation(ctx, db.RecordMediaDerivationParams{
+		OriginalHash:  original,
+		ProcessedHash: processed,
+		CreatedAt:     time.Now().Unix(),
+	}); err != nil {
+		return fmt.Errorf("record derivation: %w: %w", core.ErrBlobUnavailable, err)
+	}
+	return nil
 }
 
 // heldDeletionBatch bounds one pass of CarryOutHeldDeletions.
@@ -1019,6 +1031,9 @@ func (r *blobService) addReference(ctx context.Context, pubkey, sha256, mimeType
 		ShownType:    sql.NullString{String: mimeType, Valid: true},
 	}); err != nil {
 		return false, false, fmt.Errorf("start anew: %w", err)
+	}
+	if err := q.NoteTakenBackDeletion(ctx, db.NoteTakenBackDeletionParams{Pubkey: pubkey, Hash: sha256, Column3: time.Now().Unix()}); err != nil {
+		return false, false, fmt.Errorf("note taken back delete: %w", err)
 	}
 	_, err = q.CreateBlobReference(ctx, db.CreateBlobReferenceParams{
 		Pubkey:  pubkey,

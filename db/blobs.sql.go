@@ -364,6 +364,41 @@ func (q *Queries) InsertBlob(ctx context.Context, arg InsertBlobParams) (int64, 
 	return result.RowsAffected()
 }
 
+const listMediaDerivations = `-- name: ListMediaDerivations :many
+SELECT original_hash, processed_hash
+FROM media_derivations
+WHERE original_hash = $1 OR processed_hash = $1
+`
+
+type ListMediaDerivationsRow struct {
+	OriginalHash  string
+	ProcessedHash string
+}
+
+// Every pair a hash is part of, as original or as processed copy.
+func (q *Queries) ListMediaDerivations(ctx context.Context, originalHash string) ([]ListMediaDerivationsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listMediaDerivations, originalHash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMediaDerivationsRow
+	for rows.Next() {
+		var i ListMediaDerivationsRow
+		if err := rows.Scan(&i.OriginalHash, &i.ProcessedHash); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockBlobRow = `-- name: LockBlobRow :execrows
 UPDATE blobs
 SET ref_count = ref_count
@@ -379,6 +414,23 @@ func (q *Queries) LockBlobRow(ctx context.Context, hash string) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const recordMediaDerivation = `-- name: RecordMediaDerivation :exec
+INSERT INTO media_derivations (original_hash, processed_hash, created_at)
+VALUES ($1, $2, $3)
+ON CONFLICT (original_hash, processed_hash) DO NOTHING
+`
+
+type RecordMediaDerivationParams struct {
+	OriginalHash  string
+	ProcessedHash string
+	CreatedAt     int64
+}
+
+func (q *Queries) RecordMediaDerivation(ctx context.Context, arg RecordMediaDerivationParams) error {
+	_, err := q.db.ExecContext(ctx, recordMediaDerivation, arg.OriginalHash, arg.ProcessedHash, arg.CreatedAt)
+	return err
 }
 
 const startBlobAnew = `-- name: StartBlobAnew :exec

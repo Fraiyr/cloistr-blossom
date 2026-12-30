@@ -214,7 +214,7 @@ func (s *expirationService) cleanupExpiredLocked(ctx context.Context) (int, erro
 			continue
 		}
 
-		if err := s.storage.Delete(ctx, blob.Hash); err != nil {
+		if err := removeObject(ctx, s.rawDB, s.queries, s.storage, blob.Hash); err != nil {
 			s.log.Warn("failed to delete expired blob from storage",
 				zap.String("hash", blob.Hash),
 				zap.Error(err))

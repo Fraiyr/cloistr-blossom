@@ -166,11 +166,12 @@ func SetupRoutes(
 	// the database check. DELETE /:hash has its own: the owner of a removed
 	// file gets the same 404 as for any missing one.
 	refuseRemoved := refuseRemovedHash(services)
+	refuseMissing := refuseMissingFile(services)
 
 	// Thumbnail generation endpoint
 	r.GET(
 		"/:hash/thumb",
-		refuseRemoved,
+		refuseMissing,
 		getThumbnail(services),
 	)
 
@@ -183,34 +184,34 @@ func SetupRoutes(
 	)
 	r.GET(
 		"/:hash/transcode",
-		refuseRemoved,
+		refuseMissing,
 		getTranscodeStatus(services),
 	)
 	r.GET(
 		"/:hash/hls/master.m3u8",
-		refuseRemoved,
+		refuseMissing,
 		getHLSMasterPlaylist(services, cdnBaseUrl),
 	)
 	r.GET(
 		"/:hash/hls/:quality/stream.m3u8",
-		refuseRemoved,
+		refuseMissing,
 		getHLSVariantPlaylist(services, cdnBaseUrl),
 	)
 	r.GET(
 		"/:hash/hls/:quality/:segment",
-		refuseRemoved,
+		refuseMissing,
 		getHLSSegment(services),
 	)
 
 	// DASH streaming endpoints
 	r.GET(
 		"/:hash/dash/manifest.mpd",
-		refuseRemoved,
+		refuseMissing,
 		getDASHManifest(services, cdnBaseUrl),
 	)
 	r.GET(
 		"/:hash/dash/:segment",
-		refuseRemoved,
+		refuseMissing,
 		getDASHSegment(services),
 	)
 
@@ -246,12 +247,12 @@ func SetupRoutes(
 	)
 	r.GET(
 		"/:hash/subtitles/:lang",
-		refuseRemoved,
+		refuseMissing,
 		getSubtitle(services),
 	)
 	r.GET(
 		"/:hash/subtitles",
-		refuseRemoved,
+		refuseMissing,
 		listSubtitles(services),
 	)
 	r.DELETE(
@@ -270,7 +271,7 @@ func SetupRoutes(
 	)
 	r.GET(
 		"/:hash/torrent",
-		refuseRemoved,
+		refuseMissing,
 		getTorrent(services),
 	)
 	r.DELETE(

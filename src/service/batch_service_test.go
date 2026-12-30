@@ -91,6 +91,8 @@ func (m *mockBlobStorage) GetFromHash(ctx context.Context, sha256 string) (*core
 	return nil, core.ErrBlobNotFound
 }
 
+func (m *mockBlobStorage) RecordDerivation(context.Context, string, string) error { return nil }
+
 func (m *mockBlobStorage) CarryOutHeldDeletions(context.Context) (int, error) { return 0, nil }
 
 func (m *mockBlobStorage) GetStoredDescriptor(ctx context.Context, sha256 string) (*core.Blob, error) {

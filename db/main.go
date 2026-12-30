@@ -21,7 +21,13 @@ type DBConfig struct {
 	Password string // PostgreSQL password
 	Database string // PostgreSQL database name
 	SSLMode  string // PostgreSQL SSL mode
+	// MaxOpenConns limits PostgreSQL connections; 0 means DefaultMaxOpenConns.
+	MaxOpenConns int
 }
+
+// DefaultMaxOpenConns is half of what the shared connection pool gives this
+// service for both its replicas. Callers wait for one, bounded by their context.
+const DefaultMaxOpenConns = 5
 
 // NewDB creates a new database connection with the legacy SQLite-only interface.
 // Deprecated: Use NewDBWithConfig instead.
@@ -96,6 +102,14 @@ func open(cfg DBConfig) (*sql.DB, string, error) {
 			)
 		}
 		dbi, err = sql.Open("postgres", dsn)
+		if err == nil {
+			limit := cfg.MaxOpenConns
+			if limit <= 0 {
+				limit = DefaultMaxOpenConns
+			}
+			dbi.SetMaxOpenConns(limit)
+			dbi.SetMaxIdleConns(min(limit, 5))
+		}
 		dialect = "postgres"
 
 	case "sqlite", "":
