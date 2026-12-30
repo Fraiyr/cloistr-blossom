@@ -8,6 +8,9 @@ import (
 	"os"
 	"path/filepath"
 
+	// The driver open uses. Imported here so that no command can forget it; the
+	// SQLite one comes with sqlite_placeholders.go.
+	_ "github.com/lib/pq"
 	migrate "github.com/rubenv/sql-migrate"
 )
 
