@@ -265,7 +265,7 @@ func (s *moderationService) ActionReport(ctx context.Context, reportID int32, ac
 	case core.ReportActionUserBanned:
 		// Only the record is needed to find the owner. Unknown is not
 		// "gone": a failed lookup fails the action and the report stays open.
-		blob, err := s.blobService.GetDescriptor(ctx, report.BlobHash)
+		blob, err := s.blobService.GetStoredDescriptor(ctx, report.BlobHash)
 		if err != nil && !errors.Is(err, core.ErrBlobNotFound) {
 			return fmt.Errorf("look up reported blob: %w", err)
 		}
@@ -304,7 +304,7 @@ func (s *moderationService) ActionReport(ctx context.Context, reportID int32, ac
 // removal. A blob already gone is done; any other failure is returned so the
 // report is not marked as actioned while the file is still there.
 func (s *moderationService) removeReportedBlob(ctx context.Context, hash string) error {
-	blob, err := s.blobService.GetDescriptor(ctx, hash)
+	blob, err := s.blobService.GetStoredDescriptor(ctx, hash)
 	if errors.Is(err, core.ErrBlobNotFound) {
 		return nil
 	}

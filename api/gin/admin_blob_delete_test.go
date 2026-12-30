@@ -25,7 +25,7 @@ type adminDeleteBlobMock struct {
 	gone          map[string]bool // owners whose reference is already gone
 }
 
-func (m *adminDeleteBlobMock) GetDescriptor(_ context.Context, _ string) (*core.Blob, error) {
+func (m *adminDeleteBlobMock) GetStoredDescriptor(_ context.Context, _ string) (*core.Blob, error) {
 	if m.descriptorErr != nil {
 		return nil, m.descriptorErr
 	}

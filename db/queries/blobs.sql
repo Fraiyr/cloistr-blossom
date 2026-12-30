@@ -14,21 +14,37 @@ FROM blobs
 WHERE pubkey = $1;
 
 -- name: GetBlobFromHash :one
+-- A file without an owner is absent to every reader: nobody could list it or
+-- take it down. Checked in the same statement, so no caller can skip it.
 SELECT *
 FROM blobs
-WHERE hash = $1
+WHERE blobs.hash = $1
+  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash)
 LIMIT 1;
 
 -- name: GetBlobMetaFromHash :one
 -- Everything but the content. Lookups that need only the record (exists,
--- descriptor, the dedup check on save) must not read the bytes.
+-- descriptor) must not read the bytes. Hides ownerless files, as above.
+SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
+       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
+FROM blobs b
+WHERE b.hash = $1
+  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = b.hash)
+LIMIT 1;
+
+-- name: GetStoredBlobMeta :one
+-- The record whether or not it is served. Only for code that acts on what is
+-- stored (the dedup check on save, moderation, admin removal); never for
+-- anything that answers a client.
 SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
        b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
 FROM blobs b
 WHERE b.hash = $1
 LIMIT 1;
 
--- name: InsertBlob :one
+-- name: InsertBlob :execrows
+-- 0 rows means the hash is already stored. Inside a transaction the insert
+-- also holds the hash: a second save of the same bytes waits for the first.
 INSERT INTO blobs(
   pubkey,
   hash,
@@ -42,7 +58,7 @@ INSERT INTO blobs(
   original_size,
   ref_count
 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-RETURNING *;
+ON CONFLICT (hash) DO NOTHING;
 
 -- name: DeleteBlobFromHash :exec
 DELETE

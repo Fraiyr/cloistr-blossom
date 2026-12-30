@@ -38,10 +38,13 @@ func (q *Queries) DeleteBlobFromHash(ctx context.Context, hash string) error {
 const getBlobFromHash = `-- name: GetBlobFromHash :one
 SELECT pubkey, hash, type, size, blob, created, encryption_mode, encrypted_dek, encryption_nonce, original_size, ref_count, expires_at
 FROM blobs
-WHERE hash = $1
+WHERE blobs.hash = $1
+  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash)
 LIMIT 1
 `
 
+// A file without an owner is absent to every reader: nobody could list it or
+// take it down. Checked in the same statement, so no caller can skip it.
 func (q *Queries) GetBlobFromHash(ctx context.Context, hash string) (Blob, error) {
 	row := q.db.QueryRowContext(ctx, getBlobFromHash, hash)
 	var i Blob
@@ -67,6 +70,7 @@ SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypt
        b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
 FROM blobs b
 WHERE b.hash = $1
+  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = b.hash)
 LIMIT 1
 `
 
@@ -85,7 +89,7 @@ type GetBlobMetaFromHashRow struct {
 }
 
 // Everything but the content. Lookups that need only the record (exists,
-// descriptor, the dedup check on save) must not read the bytes.
+// descriptor) must not read the bytes. Hides ownerless files, as above.
 func (q *Queries) GetBlobMetaFromHash(ctx context.Context, hash string) (GetBlobMetaFromHashRow, error) {
 	row := q.db.QueryRowContext(ctx, getBlobMetaFromHash, hash)
 	var i GetBlobMetaFromHashRow
@@ -220,6 +224,50 @@ func (q *Queries) GetBlobsFromPubkeyLegacy(ctx context.Context, pubkey string) (
 	return items, nil
 }
 
+const getStoredBlobMeta = `-- name: GetStoredBlobMeta :one
+SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
+       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
+FROM blobs b
+WHERE b.hash = $1
+LIMIT 1
+`
+
+type GetStoredBlobMetaRow struct {
+	Pubkey          string
+	Hash            string
+	Type            string
+	Size            int64
+	Created         int64
+	EncryptionMode  string
+	EncryptedDek    sql.NullString
+	EncryptionNonce sql.NullString
+	OriginalSize    sql.NullInt64
+	RefCount        int32
+	ExpiresAt       sql.NullInt64
+}
+
+// The record whether or not it is served. Only for code that acts on what is
+// stored (the dedup check on save, moderation, admin removal); never for
+// anything that answers a client.
+func (q *Queries) GetStoredBlobMeta(ctx context.Context, hash string) (GetStoredBlobMetaRow, error) {
+	row := q.db.QueryRowContext(ctx, getStoredBlobMeta, hash)
+	var i GetStoredBlobMetaRow
+	err := row.Scan(
+		&i.Pubkey,
+		&i.Hash,
+		&i.Type,
+		&i.Size,
+		&i.Created,
+		&i.EncryptionMode,
+		&i.EncryptedDek,
+		&i.EncryptionNonce,
+		&i.OriginalSize,
+		&i.RefCount,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const incrementBlobRefCount = `-- name: IncrementBlobRefCount :exec
 UPDATE blobs
 SET ref_count = ref_count + 1
@@ -231,7 +279,7 @@ func (q *Queries) IncrementBlobRefCount(ctx context.Context, hash string) error 
 	return err
 }
 
-const insertBlob = `-- name: InsertBlob :one
+const insertBlob = `-- name: InsertBlob :execrows
 INSERT INTO blobs(
   pubkey,
   hash,
@@ -245,7 +293,7 @@ INSERT INTO blobs(
   original_size,
   ref_count
 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-RETURNING pubkey, hash, type, size, blob, created, encryption_mode, encrypted_dek, encryption_nonce, original_size, ref_count, expires_at
+ON CONFLICT (hash) DO NOTHING
 `
 
 type InsertBlobParams struct {
@@ -262,8 +310,10 @@ type InsertBlobParams struct {
 	RefCount        int32
 }
 
-func (q *Queries) InsertBlob(ctx context.Context, arg InsertBlobParams) (Blob, error) {
-	row := q.db.QueryRowContext(ctx, insertBlob,
+// 0 rows means the hash is already stored. Inside a transaction the insert
+// also holds the hash: a second save of the same bytes waits for the first.
+func (q *Queries) InsertBlob(ctx context.Context, arg InsertBlobParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertBlob,
 		arg.Pubkey,
 		arg.Hash,
 		arg.Type,
@@ -276,22 +326,10 @@ func (q *Queries) InsertBlob(ctx context.Context, arg InsertBlobParams) (Blob, e
 		arg.OriginalSize,
 		arg.RefCount,
 	)
-	var i Blob
-	err := row.Scan(
-		&i.Pubkey,
-		&i.Hash,
-		&i.Type,
-		&i.Size,
-		&i.Blob,
-		&i.Created,
-		&i.EncryptionMode,
-		&i.EncryptedDek,
-		&i.EncryptionNonce,
-		&i.OriginalSize,
-		&i.RefCount,
-		&i.ExpiresAt,
-	)
-	return i, err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const lockBlobRow = `-- name: LockBlobRow :execrows
