@@ -38,6 +38,12 @@ func TestAdminSessionStore_Postgres(t *testing.T) {
 
 // A paused Postgres keeps its connections open and never answers.
 func TestAdminSessionStore_FrozenPostgres(t *testing.T) {
+	if gcIntegrationContainerName == "" {
+		// Freezing the database means pausing its container, which only
+		// works for the one TestMain started. CI provides its own database
+		// (BLOSSOM_TEST_POSTGRES_DSN) and has no docker.
+		t.Skip("needs the docker-started database, to pause it")
+	}
 	createAdminSessionsTable(t)
 	database, err := sql.Open("postgres", integrationDSN)
 	require.NoError(t, err)

@@ -1,0 +1,6 @@
+# Tests the CI test job does not run, each with the reason. ci-templates
+# go-test.yml (GO_TEST_SKIP_GATE: enforce) fails on any skip not listed here.
+# Format: <package> <test>  # reason      or      file:<path>  # reason
+
+service TestAdminSessionStore_FrozenPostgres  # pauses the database container with docker; CI's database is a job service and the job has no docker
+storage TestS3StorageIntegration               # needs an S3 endpoint with an existing bucket (S3_TEST_*); no S3 service in the job yet

@@ -28,26 +28,25 @@ variables:
       - .go/pkg/mod/
     policy: pull-push
 
-# Test stage - run on all branches
+# Test stage: every test runs, including the `integration`-tagged ones, and
+# the job fails on a skip that .ci/go-test-skips.txt does not explain.
+#
+# Until 2026-12-30 this was a hand-written job running `go test -race -v ./...`
+# with no tags, so the 6 integration test files (9 tests) never compiled in CI,
+# and their TestMain started Postgres with docker, which the runners lack.
+# Now ci-templates .go-test with a Postgres and Redis service; TestMain uses
+# BLOSSOM_TEST_POSTGRES_DSN when it is set.
+#
+# Real Redis for internal/cache's counter test: the rate limiter's fixed
+# window depends on SETNX+INCRBY semantics that the in-memory cache cannot
+# prove (a sliding TTL passes every memory test and fails this one).
 test:
-  stage: test
-  image: golang:${GO_VERSION}-bookworm
-  <<: *go-cache
-  # Real Redis for internal/cache's counter test: the rate limiter's fixed
-  # window depends on SETNX+INCRBY semantics that the in-memory cache cannot
-  # prove (a sliding TTL passes every memory test and fails this one).
-  services:
-    - name: redis:7-alpine
-      alias: redis
+  extends: [.go-test, .go-test-postgres-redis]
   variables:
-    GOPATH: ${CI_PROJECT_DIR}/.go
-    CGO_ENABLED: "1"
-    BLOSSOM_TEST_REDIS_URL: "redis://redis:6379/0"
-  before_script:
-    - apt-get update && apt-get install -y gcc libc6-dev
-  script:
-    - go mod download
-    - go test -race -v ./...
+    GO_TEST_SKIP_GATE: "enforce"
+    GO_TEST_TAGS: "integration"
+    BLOSSOM_TEST_POSTGRES_DSN: ${CLOISTR_TEST_POSTGRES_DSN}
+    BLOSSOM_TEST_REDIS_URL: ${CLOISTR_TEST_REDIS_URL}
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == "master"

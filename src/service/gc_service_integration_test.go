@@ -59,6 +59,11 @@ func TestMain(m *testing.M) {
 // runIntegrationMain separates the logic from TestMain so that deferred cleanup
 // runs before os.Exit is called (deferred calls are skipped by os.Exit).
 func runIntegrationMain(m *testing.M) int {
+	// CI provides its own database (a job service) and has no docker: use it.
+	if dsn := os.Getenv("BLOSSOM_TEST_POSTGRES_DSN"); dsn != "" {
+		return runWithIntegrationDB(m, dsn)
+	}
+
 	// If docker is not on PATH, fall back gracefully: unit tests still run and
 	// integration tests skip themselves via the nil integrationDB guard.
 	if _, err := exec.LookPath("docker"); err != nil {
@@ -90,7 +95,12 @@ func runIntegrationMain(m *testing.M) int {
 		return m.Run()
 	}
 	defer stopGCIntegrationContainer()
+	return runWithIntegrationDB(m, dsn)
+}
 
+// runWithIntegrationDB waits for the database at dsn, applies the GC schema
+// and runs the tests with integrationDB set.
+func runWithIntegrationDB(m *testing.M, dsn string) int {
 	// Poll until Postgres accepts connections (up to 30 s).
 	sqlDB, err := waitForPostgres(dsn, 30*time.Second)
 	if err != nil {
