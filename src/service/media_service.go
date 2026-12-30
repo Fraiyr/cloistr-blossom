@@ -143,7 +143,7 @@ func (s *mediaService) GetThumbnail(ctx context.Context, hash string, width, hei
 		return nil, fmt.Errorf("get blob: %w", err)
 	}
 	if len(original.Blob) == 0 && original.Size > 0 {
-		return nil, fmt.Errorf("get blob %s: content unavailable", hash)
+		return nil, fmt.Errorf("get blob %s: content unavailable: %w", hash, core.ErrBlobUnavailable)
 	}
 
 	// Generate thumbnail

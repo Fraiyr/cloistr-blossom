@@ -244,6 +244,11 @@ func (s *batchService) Download(ctx context.Context, req *core.BatchDownloadRequ
 	for i, hash := range hashes {
 		result := core.BatchItemResult{Index: i, Hash: hash}
 		blob, err := s.blobStorage.GetDescriptor(ctx, hash)
+		if err != nil && !errors.Is(err, core.ErrBlobNotFound) {
+			// Unknown is not "not found": fail the whole request rather than
+			// send an archive that silently leaves the file out.
+			return nil, nil, err
+		}
 		if err != nil {
 			result.Error = fmt.Sprintf("blob not found: %v", err)
 			results = append(results, result)
@@ -396,11 +401,19 @@ func (s *batchService) Delete(ctx context.Context, pubkey string, req *core.Batc
 			continue
 		}
 
-		// Get size before deletion for quota update
-		blob, err := s.blobStorage.GetFromHash(ctx, hash)
+		// Size for the quota credit. Only the record is needed: content
+		// missing from object storage must not stop the delete. A lookup that
+		// fails leaves the file in place rather than delete it uncredited.
+		blob, err := s.blobStorage.GetDescriptor(ctx, hash)
 		var blobSize int64
 		if err == nil {
 			blobSize = blob.Size
+		} else if !errors.Is(err, core.ErrBlobNotFound) {
+			result.Success = false
+			result.Error = "could not check the file; try again shortly"
+			response.FailureCount++
+			response.Results[i] = result
+			continue
 		}
 
 		// Delete reference (and blob if last reference)
@@ -459,6 +472,10 @@ func (s *batchService) Status(ctx context.Context, req *core.BatchStatusRequest)
 
 		// Metadata only: GetFromHash would load (and decrypt) the whole blob.
 		blob, err := s.blobStorage.GetDescriptor(ctx, hash)
+		if err != nil && !errors.Is(err, core.ErrBlobNotFound) {
+			// Unknown is not "does not exist": a client would drop the file.
+			return nil, err
+		}
 		if err == nil {
 			item.Exists = true
 			item.Size = blob.Size

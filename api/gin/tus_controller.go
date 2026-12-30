@@ -404,6 +404,20 @@ func (h *TusHandler) tusPatch() gin.HandlerFunc {
 				ctx.String(http.StatusRequestEntityTooLarge, "upload too large")
 				return
 			}
+			if errors.Is(err, core.ErrHashRemoved) || errors.Is(err, core.ErrContentBlocked) || errors.Is(err, core.ErrContentQuarantined) {
+				// Refused before storing; the same bytes can never finish.
+				_ = h.deleteUpload(uploadID)
+				ctx.Header("Content-Type", "text/plain")
+				ctx.String(http.StatusForbidden, saveRefusalMessage(err))
+				return
+			}
+			if errors.Is(err, core.ErrBlobUnavailable) {
+				// Keep the upload: the client can retry the last chunk.
+				ctx.Header("Content-Type", "text/plain")
+				ctx.Header("Retry-After", strconv.Itoa(lookupRetryAfterSeconds))
+				ctx.String(http.StatusServiceUnavailable, "storage is temporarily unavailable; try again shortly")
+				return
+			}
 			if err != nil {
 				h.log.Error("finalize upload failed", zap.Error(err))
 				ctx.Header("Content-Type", "text/plain")
@@ -724,4 +738,14 @@ func RegisterTusRoutes(r *gin.Engine, handler *TusHandler, authMiddleware gin.Ha
 	r.DELETE("/files/:id", authMiddleware, handler.tusDelete())
 
 	log.Info("tus protocol routes registered")
+}
+
+// saveRefusalMessage names why the blob service refused to store an upload.
+func saveRefusalMessage(err error) string {
+	for _, refusal := range []error{core.ErrHashRemoved, core.ErrContentBlocked, core.ErrContentQuarantined} {
+		if errors.Is(err, refusal) {
+			return refusal.Error()
+		}
+	}
+	return "upload refused"
 }
