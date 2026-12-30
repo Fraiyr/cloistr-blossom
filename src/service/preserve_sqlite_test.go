@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -288,4 +289,110 @@ func TestScanMatch_FilesAReportAndPreservesNothing(t *testing.T) {
 		require.Equal(t, core.ReportReasonCSAM, r.Reason)
 		require.Equal(t, core.ReportStatusPending, r.Status)
 	}
+}
+
+// Uploading a file again after every owner deleted it must look like a new
+// file, although the old one was kept for a report.
+func TestHeldDeletion_UploadedAgainLooksNew(t *testing.T) {
+	database, queries, store, blobs := removalEnv(t)
+	ctx := context.Background()
+	_, err := saveRm(ctx, blobs, rmAlice)
+	require.NoError(t, err)
+	mod, err := NewModerationService(queries, blobs, nil, zap.NewNop())
+	require.NoError(t, err)
+	_, err = mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
+	require.NoError(t, err)
+	require.NoError(t, queries.SetBlobExpiration(ctx, db.SetBlobExpirationParams{Hash: rmHash, ExpiresAt: sql.NullInt64{Int64: 5, Valid: true}}))
+	expiry := &expirationService{rawDB: database, queries: queries, storage: store, log: zap.NewNop()}
+	_, err = expiry.cleanupExpiredLocked(ctx)
+	require.NoError(t, err)
+
+	got, added, err := blobs.SaveWithDedup(ctx, rmAlice, rmHash, "", int64(len(rmData)), "text/markdown", rmData, 900, core.EncryptionModeNone)
+	require.NoError(t, err)
+	require.True(t, added)
+	check := func(what string, b *core.Blob) {
+		t.Helper()
+		require.EqualValues(t, 900, b.Uploaded, what)
+		require.Equal(t, "text/markdown", b.Type, what)
+	}
+	check("the answer", got)
+	list, err := blobs.GetFromPubkey(ctx, rmAlice)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	check("the list", list[0])
+	page, err := blobs.GetFromPubkeyWithFilter(ctx, rmAlice, &core.BlobFilter{TypePrefix: "text/mark", Since: 800})
+	require.NoError(t, err)
+	require.Len(t, page.Blobs, 1)
+	check("the filtered list", page.Blobs[0])
+	served, err := blobs.GetFromHash(ctx, rmHash)
+	require.NoError(t, err)
+	check("the download", served)
+	head, err := blobs.GetDescriptor(ctx, rmHash)
+	require.NoError(t, err)
+	check("the head", head)
+
+	_, err = expiry.cleanupExpiredLocked(ctx)
+	require.NoError(t, err)
+	exists, err := blobs.Exists(ctx, rmHash)
+	require.NoError(t, err)
+	require.True(t, exists, "the old expiry must not take the new upload")
+
+	var created int64
+	var typ string
+	require.NoError(t, database.QueryRow(`SELECT created, type FROM blobs`).Scan(&created, &typ))
+	require.EqualValues(t, 1, created, "the record keeps the first upload")
+	require.Equal(t, "text/plain", typ)
+
+	// Another owner joining changes nothing people see.
+	joined, _, err := blobs.SaveWithDedup(ctx, rmBob, rmHash, "", int64(len(rmData)), "text/plain", rmData, 950, core.EncryptionModeNone)
+	require.NoError(t, err)
+	check("a second owner", joined)
+}
+
+type unreachableFor struct {
+	storage.StorageBackend
+	hash string
+}
+
+func (u *unreachableFor) Exists(ctx context.Context, hash string) (bool, error) {
+	if u.hash == "*" || u.hash == hash {
+		return false, errors.New("connection refused")
+	}
+	return u.StorageBackend.Exists(ctx, hash)
+}
+
+// With the object store down nothing is half done, and one bad entry does not
+// stop the others.
+func TestCarryOutHeldDeletions_StoreDown(t *testing.T) {
+	database, queries, local, _ := removalEnv(t)
+	store := &unreachableFor{StorageBackend: local}
+	blobs, err := NewBlobService(database, queries, store, nil, "http://test.invalid", zap.NewNop())
+	require.NoError(t, err)
+	ctx := context.Background()
+	var hashes []string
+	for _, text := range []string{"one", "two", "three"} {
+		data := []byte(text)
+		hashes = append(hashes, hashOf(data))
+		_, _, err := blobs.SaveWithDedup(ctx, rmAlice, hashOf(data), "", int64(len(data)), "text/plain", data, 1, core.EncryptionModeNone)
+		require.NoError(t, err)
+	}
+	_, err = database.Exec(`UPDATE blob_references SET deleted_at = 1`) // waited for a report, now dismissed
+	require.NoError(t, err)
+
+	store.hash = "*"
+	n, err := blobs.CarryOutHeldDeletions(ctx)
+	require.Error(t, err)
+	require.Zero(t, n)
+	require.Equal(t, 3, countRows(t, database, "blobs"))
+	require.Equal(t, 3, countRows(t, database, "blob_references"))
+
+	store.hash = hashes[0]
+	n, err = blobs.CarryOutHeldDeletions(ctx)
+	require.Error(t, err)
+	require.Equal(t, 2, n)
+	store.hash = ""
+	n, err = blobs.CarryOutHeldDeletions(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Zero(t, countRows(t, database, "blobs"))
 }

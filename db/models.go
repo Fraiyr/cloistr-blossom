@@ -34,6 +34,8 @@ type Blob struct {
 	OriginalSize    sql.NullInt64
 	RefCount        int32
 	ExpiresAt       sql.NullInt64
+	ShownCreated    sql.NullInt64
+	ShownType       sql.NullString
 }
 
 type BlobReference struct {

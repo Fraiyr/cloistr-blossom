@@ -4,7 +4,7 @@
 -- are hidden: a preserved file keeps its row and references but is shown to
 -- nobody, its owner included.
 SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
-       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
+       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at, b.shown_created, b.shown_type
 FROM blobs b
 INNER JOIN blob_references br ON b.hash = br.hash
 WHERE br.pubkey = $1 AND br.deleted_at IS NULL
@@ -32,7 +32,7 @@ LIMIT 1;
 -- descriptor) must not read the bytes. Hides ownerless and removed
 -- files, as above.
 SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
-       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
+       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at, b.shown_created, b.shown_type
 FROM blobs b
 WHERE b.hash = $1
   AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = b.hash AND br.deleted_at IS NULL)
@@ -44,7 +44,7 @@ LIMIT 1;
 -- stored (the dedup check on save, moderation, admin removal); never for
 -- anything that answers a client.
 SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
-       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
+       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at, b.shown_created, b.shown_type
 FROM blobs b
 WHERE b.hash = $1
 LIMIT 1;
@@ -101,3 +101,12 @@ WHERE hash = $1;
 UPDATE blobs
 SET ref_count = ref_count
 WHERE hash = $1;
+
+-- name: StartBlobAnew :exec
+-- An upload of a file every owner had deleted: to everyone it is a new file,
+-- with its own date and type and without the old expiry. Changes nothing
+-- while somebody still owns it.
+UPDATE blobs
+SET shown_created = $2, shown_type = $3, expires_at = NULL
+WHERE blobs.hash = $1
+  AND NOT EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash AND br.deleted_at IS NULL);

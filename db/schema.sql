@@ -14,7 +14,9 @@ CREATE TABLE IF NOT EXISTS blobs
     encryption_nonce TEXT,
     original_size   BIGINT,
     ref_count       INTEGER NOT NULL DEFAULT 1,
-    expires_at      BIGINT
+    expires_at      BIGINT,
+    shown_created   BIGINT,
+    shown_type      TEXT
 );
 
 CREATE TABLE IF NOT EXISTS mime_types
