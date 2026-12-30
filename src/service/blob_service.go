@@ -652,6 +652,15 @@ func (r *blobService) ListReferenceOwners(ctx context.Context, sha256 string) ([
 // DeleteReference removes a user's reference to a blob.
 // If this was the last reference, the actual blob is deleted.
 func (r *blobService) DeleteReference(ctx context.Context, pubkey string, sha256 string) (bool, error) {
+	// Refuse before changing anything when the object store cannot be
+	// reached: removing the last reference would drop the record while the
+	// bytes stay behind with nothing pointing at them. A missing object is
+	// fine (the content is already gone), so only an error stops the delete.
+	if r.storage != nil {
+		if _, err := r.storage.Exists(ctx, sha256); err != nil {
+			return false, fmt.Errorf("blob %s: object store: %w: %w", sha256, core.ErrBlobUnavailable, err)
+		}
+	}
 	// One transaction, taking the blob row's lock first (the same order as
 	// addReference, so the two serialize and cannot deadlock):
 	//   - the reference DELETE decides whether this call removed anything, so

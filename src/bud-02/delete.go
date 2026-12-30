@@ -21,8 +21,9 @@ func DeleteBlob(
 		quota = services.Quota()
 	)
 
-	// Get blob info first (for size calculation)
-	blobDescriptor, err := blobs.GetFromHash(ctx, hash)
+	// Only the record is needed (for the size to credit). Reading the content
+	// would make a blob whose bytes were already lost impossible to delete.
+	blobDescriptor, err := blobs.GetDescriptor(ctx, hash)
 	if errors.Is(err, core.ErrBlobNotFound) || errors.Is(err, sql.ErrNoRows) {
 		return core.ErrBlobNotFound
 	}
