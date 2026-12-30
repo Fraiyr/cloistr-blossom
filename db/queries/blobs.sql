@@ -1,6 +1,8 @@
 -- name: GetBlobsFromPubkey :many
--- Get all blobs owned by a user via the blob_references table
-SELECT b.*
+-- Get all blobs owned by a user via the blob_references table. Metadata
+-- only: listing must not read every file's content.
+SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
+       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
 FROM blobs b
 INNER JOIN blob_references br ON b.hash = br.hash
 WHERE br.pubkey = $1;
@@ -15,6 +17,15 @@ WHERE pubkey = $1;
 SELECT *
 FROM blobs
 WHERE hash = $1
+LIMIT 1;
+
+-- name: GetBlobMetaFromHash :one
+-- Everything but the content. Lookups that need only the record (exists,
+-- descriptor, the dedup check on save) must not read the bytes.
+SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
+       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
+FROM blobs b
+WHERE b.hash = $1
 LIMIT 1;
 
 -- name: InsertBlob :one
