@@ -91,6 +91,10 @@ func (m *mockBlobStorage) GetFromHash(ctx context.Context, sha256 string) (*core
 	return nil, core.ErrBlobNotFound
 }
 
+func (m *mockBlobStorage) GetStoredDescriptor(ctx context.Context, sha256 string) (*core.Blob, error) {
+	return m.GetFromHash(ctx, sha256)
+}
+
 func (m *mockBlobStorage) GetFromPubkey(ctx context.Context, pubkey string) ([]*core.Blob, error) {
 	var blobs []*core.Blob
 	for hash, refs := range m.references {

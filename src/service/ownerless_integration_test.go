@@ -1,0 +1,95 @@
+//go:build integration
+
+package service
+
+import (
+	"context"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/db"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/storage"
+)
+
+// The same guarantees on Postgres, where saves really run at the same time.
+// All migrations run here, on their own schema.
+func TestSave_NoFileWithoutOwner_Postgres(t *testing.T) {
+	if integrationDB == nil {
+		t.Skip("no Postgres")
+	}
+	ctx := context.Background()
+	_, err := integrationDB.Exec(`CREATE SCHEMA ownerless_test`)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = integrationDB.Exec(`DROP SCHEMA ownerless_test CASCADE`) })
+	database, err := db.NewDBWithConfig(db.DBConfig{Driver: "postgres", DSN: integrationDSN + " search_path=ownerless_test"}, "../../db/migrations")
+	require.NoError(t, err)
+	defer database.Close()
+	local, err := storage.NewLocalStorage(t.TempDir())
+	require.NoError(t, err)
+	store := &breakingStore{StorageBackend: local}
+	blobs, err := NewBlobService(database, db.New(database), store, nil, "http://test.invalid", zap.NewNop())
+	require.NoError(t, err)
+
+	t.Run("process dying midway", func(t *testing.T) {
+		store.onPut = func() error { panic("process stopped") }
+		require.Panics(t, func() { _, _ = saveRm(ctx, blobs, rmAlice) })
+		store.onPut = nil
+		require.Zero(t, countRows(t, database, "blobs"))
+		requireUploadAndDeleteWork(t, database, store, blobs)
+	})
+	t.Run("client gone midway", func(t *testing.T) {
+		cctx, hangUp := context.WithCancel(ctx)
+		store.onPut = func() error { hangUp(); return nil }
+		_, err := saveRm(cctx, blobs, rmAlice)
+		require.Error(t, err)
+		store.onPut = nil
+		requireNothingLeft(t, database, store, blobs)
+		requireUploadAndDeleteWork(t, database, store, blobs)
+	})
+	t.Run("same bytes at once, over and over", func(t *testing.T) {
+		for i := 0; i < 40; i++ {
+			store.puts = 0
+			var wg sync.WaitGroup
+			for _, pk := range []string{rmAlice, rmBob, "c3", "d4"} {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					added, err := saveRm(ctx, blobs, pk)
+					assert.NoError(t, err)
+					assert.True(t, added)
+				}()
+			}
+			wg.Wait()
+			require.Equal(t, 1, store.puts)
+			require.Equal(t, 4, countRows(t, database, "blob_references"))
+			for _, pk := range []string{rmAlice, rmBob, "c3", "d4"} {
+				_, err := blobs.DeleteReference(ctx, pk, rmHash)
+				require.NoError(t, err)
+			}
+			requireNothingLeft(t, database, store, blobs)
+		}
+	})
+	t.Run("a failed save leaves a rival's bytes alone", func(t *testing.T) {
+		cctx, hangUp := context.WithCancel(ctx)
+		rival := make(chan error, 1)
+		store.onPut = func() error {
+			store.onPut = nil
+			go func() { _, err := saveRm(ctx, blobs, rmBob); rival <- err }()
+			hangUp()
+			return nil
+		}
+		_, err := saveRm(cctx, blobs, rmAlice)
+		require.Error(t, err)
+		require.NoError(t, <-rival)
+		got, err := blobs.GetFromHash(ctx, rmHash)
+		require.NoError(t, err)
+		require.Equal(t, rmData, got.Blob)
+		exists, err := local.Exists(ctx, rmHash)
+		require.NoError(t, err)
+		require.True(t, exists, "the rival's object must survive the cleanup")
+	})
+}

@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"log"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	_ "github.com/lib/pq"
@@ -102,9 +105,14 @@ func main() {
 		appCache,
 		logger,
 	)
-	if err := ginApi.NewHTTPServer(conf.ApiAddr, api).ListenAndServe(); err != nil {
+	// A deploy sends SIGTERM: let running uploads finish instead of cutting
+	// them off. ctx, which the workers use, ends only after that.
+	stop, stopNotify := signal.NotifyContext(ctx, syscall.SIGTERM, os.Interrupt)
+	defer stopNotify()
+	if err := ginApi.ListenAndServeUntil(stop, ginApi.NewHTTPServer(conf.ApiAddr, api)); err != nil {
 		logger.Fatal("http server stopped", zap.Error(err))
 	}
+	logger.Info("http server stopped after running requests finished")
 }
 
 // updateMetricsPeriodically updates Prometheus gauges with current stats

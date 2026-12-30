@@ -1,8 +1,10 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 
@@ -49,10 +51,14 @@ func NewDBWithConfig(cfg DBConfig, migrationsPath string) (*sql.DB, error) {
 	migrations := &migrate.FileMigrationSource{
 		Dir: migrationDir,
 	}
+	before := countOwnerless(dbi)
 	_, err = migrate.Exec(dbi, dialect, migrations, migrate.Up)
 	if err != nil {
 		dbi.Close()
 		return nil, fmt.Errorf("run migrations: %w", err)
+	}
+	if after := countOwnerless(dbi); before != after {
+		log.Printf("migrations: files without an owner: %d before, %d after", before, after)
 	}
 
 	return dbi, nil
@@ -63,6 +69,16 @@ func NewDBWithConfig(cfg DBConfig, migrationsPath string) (*sql.DB, error) {
 func OpenDBWithConfig(cfg DBConfig) (*sql.DB, error) {
 	dbi, _, err := open(cfg)
 	return dbi, err
+}
+
+// countOwnerless counts files with no owner. It is 0 on a database that does
+// not have the tables yet.
+func countOwnerless(dbi *sql.DB) int64 {
+	n, err := New(dbi).CountOwnerlessBlobs(context.Background())
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 func open(cfg DBConfig) (*sql.DB, string, error) {

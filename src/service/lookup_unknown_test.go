@@ -127,3 +127,11 @@ func TestActionReportRemoved(t *testing.T) {
 		})
 	}
 }
+
+func (u unavailableLookups) GetStoredDescriptor(ctx context.Context, hash string) (*core.Blob, error) {
+	return u.GetDescriptor(ctx, hash)
+}
+
+func (b *reportBlobs) GetStoredDescriptor(ctx context.Context, hash string) (*core.Blob, error) {
+	return b.GetDescriptor(ctx, hash)
+}
