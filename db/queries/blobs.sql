@@ -1,11 +1,14 @@
 -- name: GetBlobsFromPubkey :many
 -- Get all blobs owned by a user via the blob_references table. Metadata
--- only: listing must not read every file's content.
+-- only: listing must not read every file's content. Files on the removed list
+-- are hidden: a preserved file keeps its row and references but is shown to
+-- nobody, its owner included.
 SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
        b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
 FROM blobs b
 INNER JOIN blob_references br ON b.hash = br.hash
-WHERE br.pubkey = $1;
+WHERE br.pubkey = $1
+  AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash);
 
 -- name: GetBlobsFromPubkeyLegacy :many
 -- Legacy query using pubkey column directly (for backward compatibility)
@@ -15,21 +18,25 @@ WHERE pubkey = $1;
 
 -- name: GetBlobFromHash :one
 -- A file without an owner is absent to every reader: nobody could list it or
--- take it down. Checked in the same statement, so no caller can skip it.
+-- take it down. So is a hash on the removed list, even while its row is kept as
+-- evidence. Checked in the same statement, so no caller can skip it.
 SELECT *
 FROM blobs
 WHERE blobs.hash = $1
   AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash)
+  AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash)
 LIMIT 1;
 
 -- name: GetBlobMetaFromHash :one
 -- Everything but the content. Lookups that need only the record (exists,
--- descriptor) must not read the bytes. Hides ownerless files, as above.
+-- descriptor) must not read the bytes. Hides ownerless and removed
+-- files, as above.
 SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
        b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
 FROM blobs b
 WHERE b.hash = $1
   AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = b.hash)
+  AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash)
 LIMIT 1;
 
 -- name: GetStoredBlobMeta :one
@@ -60,10 +67,15 @@ INSERT INTO blobs(
 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
 ON CONFLICT (hash) DO NOTHING;
 
--- name: DeleteBlobFromHash :exec
+-- name: DeleteBlobFromHash :execrows
+-- Never removes a preserved file (evidence). 0 rows means the caller must not
+-- touch the stored object either.
 DELETE
 FROM blobs
-WHERE hash = $1;
+WHERE blobs.hash = $1
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
+  );
 
 -- name: IncrementBlobRefCount :exec
 UPDATE blobs

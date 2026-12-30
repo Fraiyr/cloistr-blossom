@@ -13,6 +13,9 @@ SELECT hash, pubkey, type, size, created
 FROM blobs
 WHERE expires_at IS NOT NULL
   AND expires_at <= $1
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
+  )
 LIMIT $2;
 
 -- name: GetBlobOwners :many
@@ -25,13 +28,19 @@ WHERE hash = $1;
 DELETE FROM blobs
 WHERE expires_at IS NOT NULL
   AND expires_at <= $1
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
+  )
 RETURNING hash;
 
 -- name: CountExpiredBlobs :one
 SELECT COUNT(*) as count
 FROM blobs
 WHERE expires_at IS NOT NULL
-  AND expires_at <= $1;
+  AND expires_at <= $1
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
+  );
 
 -- name: GetExpirationPolicies :many
 SELECT *

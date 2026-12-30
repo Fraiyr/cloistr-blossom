@@ -18,6 +18,7 @@ ON CONFLICT (hash) DO UPDATE SET
     removed_by = excluded.removed_by,
     report_id = excluded.report_id,
     created_at = excluded.created_at
+WHERE removed_blobs.reason <> 'csam'
 `
 
 type AddRemovedBlobParams struct {
@@ -28,6 +29,8 @@ type AddRemovedBlobParams struct {
 	CreatedAt int64
 }
 
+// reason 'csam' means preserved, and it is final: no later removal for
+// another reason may turn evidence back into something deletable.
 func (q *Queries) AddRemovedBlob(ctx context.Context, arg AddRemovedBlobParams) error {
 	_, err := q.db.ExecContext(ctx, addRemovedBlob,
 		arg.Hash,
@@ -41,7 +44,7 @@ func (q *Queries) AddRemovedBlob(ctx context.Context, arg AddRemovedBlobParams) 
 
 const deleteRemovedBlob = `-- name: DeleteRemovedBlob :exec
 DELETE FROM removed_blobs
-WHERE hash = $1
+WHERE hash = $1 AND reason <> 'csam'
 `
 
 func (q *Queries) DeleteRemovedBlob(ctx context.Context, hash string) error {
@@ -78,6 +81,19 @@ func (q *Queries) GetRemovedBlobCount(ctx context.Context) (int64, error) {
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const isHashPreserved = `-- name: IsHashPreserved :one
+SELECT EXISTS(
+    SELECT 1 FROM removed_blobs WHERE hash = $1 AND reason = 'csam'
+) as preserved
+`
+
+func (q *Queries) IsHashPreserved(ctx context.Context, hash string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, isHashPreserved, hash)
+	var preserved bool
+	err := row.Scan(&preserved)
+	return preserved, err
 }
 
 const isHashRemoved = `-- name: IsHashRemoved :one

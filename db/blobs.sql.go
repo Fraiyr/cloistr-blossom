@@ -24,15 +24,23 @@ func (q *Queries) DecrementBlobRefCount(ctx context.Context, hash string) (int32
 	return ref_count, err
 }
 
-const deleteBlobFromHash = `-- name: DeleteBlobFromHash :exec
+const deleteBlobFromHash = `-- name: DeleteBlobFromHash :execrows
 DELETE
 FROM blobs
-WHERE hash = $1
+WHERE blobs.hash = $1
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
+  )
 `
 
-func (q *Queries) DeleteBlobFromHash(ctx context.Context, hash string) error {
-	_, err := q.db.ExecContext(ctx, deleteBlobFromHash, hash)
-	return err
+// Never removes a preserved file (evidence). 0 rows means the caller must not
+// touch the stored object either.
+func (q *Queries) DeleteBlobFromHash(ctx context.Context, hash string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteBlobFromHash, hash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const getBlobFromHash = `-- name: GetBlobFromHash :one
@@ -40,11 +48,13 @@ SELECT pubkey, hash, type, size, blob, created, encryption_mode, encrypted_dek, 
 FROM blobs
 WHERE blobs.hash = $1
   AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash)
+  AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash)
 LIMIT 1
 `
 
 // A file without an owner is absent to every reader: nobody could list it or
-// take it down. Checked in the same statement, so no caller can skip it.
+// take it down. So is a hash on the removed list, even while its row is kept as
+// evidence. Checked in the same statement, so no caller can skip it.
 func (q *Queries) GetBlobFromHash(ctx context.Context, hash string) (Blob, error) {
 	row := q.db.QueryRowContext(ctx, getBlobFromHash, hash)
 	var i Blob
@@ -71,6 +81,7 @@ SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypt
 FROM blobs b
 WHERE b.hash = $1
   AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = b.hash)
+  AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash)
 LIMIT 1
 `
 
@@ -89,7 +100,8 @@ type GetBlobMetaFromHashRow struct {
 }
 
 // Everything but the content. Lookups that need only the record (exists,
-// descriptor) must not read the bytes. Hides ownerless files, as above.
+// descriptor) must not read the bytes. Hides ownerless and removed
+// files, as above.
 func (q *Queries) GetBlobMetaFromHash(ctx context.Context, hash string) (GetBlobMetaFromHashRow, error) {
 	row := q.db.QueryRowContext(ctx, getBlobMetaFromHash, hash)
 	var i GetBlobMetaFromHashRow
@@ -128,6 +140,7 @@ SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypt
 FROM blobs b
 INNER JOIN blob_references br ON b.hash = br.hash
 WHERE br.pubkey = $1
+  AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash)
 `
 
 type GetBlobsFromPubkeyRow struct {
@@ -145,7 +158,9 @@ type GetBlobsFromPubkeyRow struct {
 }
 
 // Get all blobs owned by a user via the blob_references table. Metadata
-// only: listing must not read every file's content.
+// only: listing must not read every file's content. Files on the removed list
+// are hidden: a preserved file keeps its row and references but is shown to
+// nobody, its owner included.
 func (q *Queries) GetBlobsFromPubkey(ctx context.Context, pubkey string) ([]GetBlobsFromPubkeyRow, error) {
 	rows, err := q.db.QueryContext(ctx, getBlobsFromPubkey, pubkey)
 	if err != nil {

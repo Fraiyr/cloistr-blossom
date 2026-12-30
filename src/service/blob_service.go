@@ -419,7 +419,8 @@ func (r *blobService) GetFromPubkeyWithFilter(ctx context.Context, pubkey string
 		COUNT(*) OVER() as total_count
 		FROM blobs b
 		INNER JOIN blob_references br ON b.hash = br.hash
-		WHERE br.pubkey = $1`
+		WHERE br.pubkey = $1
+		AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash)`
 	args := []interface{}{pubkey}
 	argIndex := 2
 
@@ -619,8 +620,20 @@ func (r *blobService) SearchBlobs(ctx context.Context, filter *core.BlobFilter) 
 
 func (r *blobService) DeleteFromHash(ctx context.Context, sha256 string) error {
 	// Delete from database first
-	if err := r.queries.DeleteBlobFromHash(ctx, sha256); err != nil {
+	rows, err := r.queries.DeleteBlobFromHash(ctx, sha256)
+	if err != nil {
 		return err
+	}
+	if rows == 0 {
+		// Either the row was already gone, or the database refused because the
+		// file is evidence. Only the first may go on to remove the object.
+		preserved, err := r.queries.IsHashPreserved(ctx, sha256)
+		if err != nil {
+			return fmt.Errorf("check preserved hash: %w", err)
+		}
+		if preserved {
+			return core.ErrBlobPreserved
+		}
 	}
 
 	// Delete from storage backend

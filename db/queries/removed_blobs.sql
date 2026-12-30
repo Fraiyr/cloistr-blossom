@@ -1,16 +1,24 @@
 -- name: AddRemovedBlob :exec
+-- reason 'csam' means preserved, and it is final: no later removal for
+-- another reason may turn evidence back into something deletable.
 INSERT INTO removed_blobs (hash, reason, removed_by, report_id, created_at)
 VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (hash) DO UPDATE SET
     reason = excluded.reason,
     removed_by = excluded.removed_by,
     report_id = excluded.report_id,
-    created_at = excluded.created_at;
+    created_at = excluded.created_at
+WHERE removed_blobs.reason <> 'csam';
 
 -- name: IsHashRemoved :one
 SELECT EXISTS(
     SELECT 1 FROM removed_blobs WHERE hash = $1
 ) as removed;
+
+-- name: IsHashPreserved :one
+SELECT EXISTS(
+    SELECT 1 FROM removed_blobs WHERE hash = $1 AND reason = 'csam'
+) as preserved;
 
 -- name: GetRemovedBlob :one
 SELECT *
@@ -29,4 +37,4 @@ FROM removed_blobs;
 
 -- name: DeleteRemovedBlob :exec
 DELETE FROM removed_blobs
-WHERE hash = $1;
+WHERE hash = $1 AND reason <> 'csam';

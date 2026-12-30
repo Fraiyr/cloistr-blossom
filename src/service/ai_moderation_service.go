@@ -445,6 +445,7 @@ func (s *aiModerationService) ReviewQuarantinedBlob(ctx context.Context, hash st
 				reason = fmt.Sprintf("AI moderation: %s (%.0f%% confidence)",
 					qb.ScanResult.Detections[0].Category,
 					qb.ScanResult.Detections[0].Confidence)
+				reason = evidenceReason(qb.ScanResult.Detections, reason)
 			}
 			_ = s.moderation.AddRemovedBlob(ctx, hash, reason, reviewerPubkey, 0)
 		}
@@ -600,12 +601,15 @@ func (s *aiModerationService) processQueueItem(ctx context.Context, item *core.S
 	// Handle result
 	switch result.RecommendedAction {
 	case core.ScanActionBlock:
-		if s.moderation != nil {
+		// "blocklist" means the hash was already on the removed list, with the
+		// reason it was put there for; the scan itself found nothing.
+		if s.moderation != nil && result.Provider != "blocklist" {
 			reason := "AI moderation: auto-blocked"
 			if len(result.Detections) > 0 {
 				reason = fmt.Sprintf("AI moderation: %s (%.0f%%)",
 					result.Detections[0].Category,
 					result.Detections[0].Confidence)
+				reason = evidenceReason(result.Detections, reason)
 			}
 			_ = s.moderation.AddRemovedBlob(ctx, item.Hash, reason, "system", 0)
 		}
@@ -627,6 +631,17 @@ func (s *aiModerationService) processQueueItem(ctx context.Context, item *core.S
 
 	// Clean up queue item
 	s.queueItems.Delete(item.ID)
+}
+
+// evidenceReason returns the removed-list reason that preserves a file when any
+// detection is in the csam category, and reason otherwise.
+func evidenceReason(detections []core.ContentDetection, reason string) string {
+	for _, d := range detections {
+		if core.IsCriticalCategory(d.Category) {
+			return string(core.ReportReasonCSAM)
+		}
+	}
+	return reason
 }
 
 // Stop stops the workers.

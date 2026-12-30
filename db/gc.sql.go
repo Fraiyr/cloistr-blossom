@@ -15,6 +15,9 @@ FROM blobs b
 WHERE NOT EXISTS (
     SELECT 1 FROM blob_references br WHERE br.hash = b.hash
 )
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash AND rb.reason = 'csam'
+  )
 `
 
 func (q *Queries) CountOwnerlessBlobs(ctx context.Context) (int64, error) {
@@ -43,6 +46,9 @@ WHERE ref_count <= 0
 //
 // A divergence between the two counts is itself a health signal: it means the
 // ref_count column disagrees with the blob_references join table.
+//
+// A preserved file (removed list, reason csam) is evidence and is never
+// counted, listed or deleted here, whoever owns it.
 func (q *Queries) CountZeroRefBlobs(ctx context.Context) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countZeroRefBlobs)
 	var count int64
@@ -56,6 +62,9 @@ WHERE blobs.hash = $1
   AND NOT EXISTS (
     SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash
 )
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
+  )
 RETURNING blobs.hash
 `
 
@@ -76,6 +85,9 @@ FROM blobs b
 WHERE NOT EXISTS (
     SELECT 1 FROM blob_references br WHERE br.hash = b.hash
 )
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash AND rb.reason = 'csam'
+  )
 ORDER BY b.created ASC
 LIMIT $1
 `

@@ -26,6 +26,9 @@ SELECT COUNT(*) as count
 FROM blobs
 WHERE expires_at IS NOT NULL
   AND expires_at <= $1
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
+  )
 `
 
 func (q *Queries) CountExpiredBlobs(ctx context.Context, expiresAt sql.NullInt64) (int64, error) {
@@ -96,6 +99,9 @@ const deleteExpiredBlobs = `-- name: DeleteExpiredBlobs :many
 DELETE FROM blobs
 WHERE expires_at IS NOT NULL
   AND expires_at <= $1
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
+  )
 RETURNING hash
 `
 
@@ -222,6 +228,9 @@ SELECT hash, pubkey, type, size, created
 FROM blobs
 WHERE expires_at IS NOT NULL
   AND expires_at <= $1
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
+  )
 LIMIT $2
 `
 

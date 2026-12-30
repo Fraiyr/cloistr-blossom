@@ -1,0 +1,305 @@
+package gin
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nbd-wtf/go-nostr"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// A csam report is evidence: acting on it hides the file from everyone and
+// deletes nothing. These tests drive the whole server.
+
+type preserveEnv struct {
+	t     *testing.T
+	r     http.Handler
+	db    *sql.DB
+	token string
+	alice string // secret keys
+	bob   string
+	data  []byte
+	hash  string
+	paths [][2]string // every registered /:hash route
+}
+
+func newPreserveEnv(t *testing.T) *preserveEnv {
+	t.Helper()
+	env := newAdminEnv(t)
+	engine, database := env.server()
+	var picture bytes.Buffer
+	require.NoError(t, png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 400, 400))))
+	sum := sha256.Sum256(picture.Bytes())
+	e := &preserveEnv{
+		t: t, r: engine, db: database, token: env.login(engine),
+		alice: nostr.GeneratePrivateKey(), bob: nostr.GeneratePrivateKey(),
+		data: picture.Bytes(), hash: hex.EncodeToString(sum[:]),
+	}
+	for _, rt := range engine.Routes() {
+		if strings.HasPrefix(rt.Path, "/:hash") {
+			e.paths = append(e.paths, [2]string{rt.Method, rt.Path})
+		}
+	}
+	require.Greater(t, len(e.paths), 15)
+	for _, sk := range []string{e.alice, e.bob} {
+		w := e.as(sk, "upload", http.MethodPut, "/upload", e.data)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	}
+	return e
+}
+
+// as sends a request signed by sk for this file.
+func (e *preserveEnv) as(sk, action, method, path string, body []byte) *httptest.ResponseRecorder {
+	e.t.Helper()
+	ev := nostr.Event{Kind: 24242, CreatedAt: nostr.Now(), Content: action, Tags: nostr.Tags{
+		{"t", action}, {"x", e.hash}, {"expiration", strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)},
+	}}
+	require.NoError(e.t, ev.Sign(sk))
+	raw, err := json.Marshal(ev)
+	require.NoError(e.t, err)
+	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Nostr "+base64.StdEncoding.EncodeToString(raw))
+	w := httptest.NewRecorder()
+	e.r.ServeHTTP(w, req)
+	return w
+}
+
+func (e *preserveEnv) call(method, path string, body any) *httptest.ResponseRecorder {
+	e.t.Helper()
+	raw, err := json.Marshal(body)
+	require.NoError(e.t, err)
+	req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	if strings.HasPrefix(path, "/admin") {
+		withBearer(req, e.token)
+	}
+	w := httptest.NewRecorder()
+	e.r.ServeHTTP(w, req)
+	return w
+}
+
+func (e *preserveEnv) report(hash, reason string) int {
+	e.t.Helper()
+	w := e.call(http.MethodPost, "/report", map[string]string{"blob_hash": hash, "reason": reason})
+	require.Equal(e.t, http.StatusCreated, w.Code, w.Body.String())
+	var resp ReportResponse
+	require.NoError(e.t, json.Unmarshal(w.Body.Bytes(), &resp))
+	return int(resp.ID)
+}
+
+func (e *preserveEnv) act(id int, action string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	return e.call(http.MethodPost, fmt.Sprintf("/admin/api/reports/%d/action", id), map[string]string{"action": action})
+}
+
+func (e *preserveEnv) getReport(id int) (r AdminReport) {
+	e.t.Helper()
+	w := e.call(http.MethodGet, fmt.Sprintf("/admin/api/reports/%d", id), nil)
+	require.Equal(e.t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(e.t, json.Unmarshal(w.Body.Bytes(), &r))
+	return r
+}
+
+// evidence is everything stored about the file: record, bytes, owners, times.
+func (e *preserveEnv) evidence() string {
+	e.t.Helper()
+	var row, refs sql.NullString
+	require.NoError(e.t, e.db.QueryRow(`SELECT group_concat(pubkey || hash || type || size || hex(blob) || created || encryption_mode || ref_count) FROM blobs`).Scan(&row))
+	require.NoError(e.t, e.db.QueryRow(`SELECT group_concat(k) FROM (SELECT pubkey || hash || created AS k FROM blob_references ORDER BY k)`).Scan(&refs))
+	return row.String + "|" + refs.String
+}
+
+func (e *preserveEnv) requireHiddenEverywhere() {
+	e.t.Helper()
+	for _, rt := range e.paths {
+		path := strings.NewReplacer(":hash", e.hash, ":quality", "720p", ":segment", "seg0.ts", ":lang", "en").Replace(rt[1])
+		for _, p := range []string{path, strings.Replace(path, e.hash, strings.ToUpper(e.hash), 1)} {
+			action := "upload"
+			if rt[0] == http.MethodDelete {
+				action = "delete"
+			}
+			w := e.as(e.alice, action, rt[0], p, []byte("{}"))
+			assert.Equal(e.t, http.StatusNotFound, w.Code, "%s %s: %s", rt[0], rt[1], w.Body)
+			assert.NotContains(e.t, strings.ToLower(w.Body.String()), "preserv", "%s %s", rt[0], rt[1])
+			assert.NotContains(e.t, strings.ToLower(w.Body.String()), "csam", "%s %s", rt[0], rt[1])
+		}
+	}
+	for _, p := range []string{"/" + e.hash + ".png", "/" + e.hash + "?thumbnail=small", "/" + e.hash + "/thumb?w=150&h=150"} {
+		assert.Equal(e.t, http.StatusNotFound, e.call(http.MethodGet, p, nil).Code, p)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/"+e.hash, nil)
+	req.Header.Set("Range", "bytes=0-3")
+	w := httptest.NewRecorder()
+	e.r.ServeHTTP(w, req)
+	assert.Equal(e.t, http.StatusNotFound, w.Code, "range")
+
+	pk, err := nostr.GetPublicKey(e.alice)
+	require.NoError(e.t, err)
+	for _, p := range []string{"/list/" + pk, "/list/" + pk + "?limit=10"} {
+		w = e.as(e.alice, "list", http.MethodGet, p, nil)
+		require.Equal(e.t, http.StatusOK, w.Code, w.Body.String())
+		assert.NotContains(e.t, w.Body.String(), e.hash, "the owner's own list")
+	}
+	w = e.call(http.MethodPost, "/batch/status", map[string][]string{"hashes": {e.hash}})
+	require.Equal(e.t, http.StatusOK, w.Code, w.Body.String())
+	assert.Contains(e.t, w.Body.String(), `"exists":false`)
+	w = e.call(http.MethodPost, "/batch/download", map[string]any{"hashes": []string{e.hash}, "format": "tar"})
+	assert.NotContains(e.t, w.Body.String(), string(e.data), "archive download")
+
+	w = e.as(e.alice, "upload", http.MethodPut, "/upload", e.data)
+	assert.GreaterOrEqual(e.t, w.Code, 400, "it cannot come back")
+	assert.NotContains(e.t, w.Body.String(), "csam")
+	assert.NotContains(e.t, w.Body.String(), "preserv")
+	assert.Equal(e.t, http.StatusForbidden, e.as(e.alice, "media", http.MethodPut, "/media", e.data).Code, "nor processed")
+}
+
+func TestPreserve_ActingOnEvidenceHidesAndDeletesNothing(t *testing.T) {
+	for _, action := range []string{"removed", "user_banned"} {
+		t.Run(action, func(t *testing.T) {
+			e := newPreserveEnv(t)
+			// Fill the caches a hidden file could otherwise be served from.
+			require.Equal(t, http.StatusOK, e.call(http.MethodGet, "/"+e.hash+"?thumbnail=small", nil).Code)
+			require.Equal(t, http.StatusOK, e.call(http.MethodGet, "/"+e.hash+"/thumb?w=150&h=150", nil).Code)
+			before := e.evidence()
+
+			id := e.report(e.hash, "csam")
+			w := e.act(id, action)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+			require.Equal(t, before, e.evidence(), "record, bytes, owners and times must be untouched")
+			require.Equal(t, "preserved", e.getReport(id).Status)
+			e.requireHiddenEverywhere()
+			require.Equal(t, before, e.evidence(), "nothing a user does may touch it either")
+
+			var blocked int
+			require.NoError(t, e.db.QueryRow(`SELECT COUNT(*) FROM blocklist`).Scan(&blocked))
+			want := 0
+			if action == "user_banned" {
+				want = 1
+			}
+			require.Equal(t, want, blocked)
+
+			// Pressing it again is harmless; nothing else can move the report.
+			require.Equal(t, http.StatusOK, e.act(id, action).Code)
+			require.Equal(t, http.StatusConflict, e.act(id, "dismissed").Code)
+			require.Equal(t, "preserved", e.getReport(id).Status)
+			require.Equal(t, before, e.evidence())
+		})
+	}
+}
+
+// Reports may name the hash in uppercase; files are stored in lowercase.
+func TestPreserve_UppercaseHashInReport(t *testing.T) {
+	e := newPreserveEnv(t)
+	before := e.evidence()
+	id := e.report(strings.ToUpper(e.hash), "csam")
+	require.Equal(t, http.StatusOK, e.act(id, "removed").Code)
+	require.Equal(t, before, e.evidence())
+	require.Equal(t, http.StatusNotFound, e.call(http.MethodGet, "/"+e.hash, nil).Code)
+}
+
+// Removing the file over some other report about it would destroy it too, and
+// a later removal must not end the preservation.
+func TestPreserve_OtherReportsOnTheSameFileCannotDeleteIt(t *testing.T) {
+	e := newPreserveEnv(t)
+	before := e.evidence()
+	evidence, copyright := e.report(e.hash, "csam"), e.report(e.hash, "copyright")
+	require.Equal(t, http.StatusOK, e.act(copyright, "removed").Code)
+	require.Equal(t, before, e.evidence(), "an open csam report protects the file")
+	require.Equal(t, http.StatusOK, e.act(evidence, "removed").Code)
+	later := e.report(e.hash, "abuse")
+	require.Equal(t, http.StatusOK, e.act(later, "user_banned").Code)
+	require.Equal(t, before, e.evidence())
+	var reason string
+	require.NoError(t, e.db.QueryRow(`SELECT reason FROM removed_blobs`).Scan(&reason))
+	require.Equal(t, "csam", reason)
+}
+
+func TestPreserve_ReportCanBeMovedToCSAMBeforeActing(t *testing.T) {
+	e := newPreserveEnv(t)
+	before := e.evidence()
+	id := e.report(e.hash, "other")
+	path := fmt.Sprintf("/admin/api/reports/%d", id)
+
+	require.Equal(t, http.StatusBadRequest, e.call(http.MethodPatch, path, map[string]string{"reason": "copyright"}).Code)
+	require.Equal(t, http.StatusOK, e.call(http.MethodPatch, path, map[string]string{"reason": "csam"}).Code)
+	got := e.getReport(id)
+	require.Equal(t, "csam", got.Reason)
+	require.Empty(t, got.BlobURL, "no address, so nothing can show a preview")
+
+	require.Equal(t, http.StatusOK, e.act(id, "removed").Code)
+	require.Equal(t, before, e.evidence())
+	require.Equal(t, http.StatusConflict, e.call(http.MethodPatch, path, map[string]string{"reason": "csam"}).Code)
+	require.Equal(t, http.StatusNotFound, e.call(http.MethodPatch, "/admin/api/reports/999", map[string]string{"reason": "csam"}).Code)
+}
+
+func TestPreserve_AdminDeleteIsRefused(t *testing.T) {
+	e := newPreserveEnv(t)
+	before := e.evidence()
+	require.Equal(t, http.StatusOK, e.act(e.report(e.hash, "csam"), "removed").Code)
+	for _, q := range []string{"", "?confirm=true"} {
+		w := e.call(http.MethodDelete, "/admin/api/blobs/"+e.hash+q, nil)
+		require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	}
+	require.Equal(t, before, e.evidence())
+}
+
+// Unknown is not "allowed".
+func TestPreserve_UnreadableRemovedListServesNothing(t *testing.T) {
+	e := newPreserveEnv(t)
+	require.Equal(t, http.StatusOK, e.call(http.MethodGet, "/"+e.hash+"?thumbnail=small", nil).Code)
+	_, err := e.db.Exec(`ALTER TABLE removed_blobs RENAME TO unreadable`)
+	require.NoError(t, err)
+	for _, rt := range e.paths {
+		if rt[0] != http.MethodGet && rt[0] != http.MethodHead {
+			continue
+		}
+		path := strings.NewReplacer(":hash", e.hash, ":quality", "720p", ":segment", "seg0.ts", ":lang", "en").Replace(rt[1])
+		assert.Equal(t, http.StatusServiceUnavailable, e.call(rt[0], path, nil).Code, "%s %s", rt[0], rt[1])
+	}
+	assert.Equal(t, http.StatusServiceUnavailable, e.call(http.MethodGet, "/"+e.hash+"?thumbnail=small", nil).Code, "cached variant")
+}
+
+func TestPreserve_AlertCarriesTheReportIDOnly(t *testing.T) {
+	e := newPreserveEnv(t)
+	id := e.report(e.hash, "csam")
+	require.Equal(t, http.StatusOK, e.act(id, "removed").Code)
+	body := e.call(http.MethodGet, "/metrics", nil).Body.String()
+	require.Regexp(t, `blossom_csam_reports_total [1-9]`, body)
+	require.Contains(t, body, fmt.Sprintf(`blossom_report_preserved_timestamp_seconds{report_id="%d"}`, id))
+	require.NotContains(t, body, e.hash)
+}
+
+func TestPreserve_DashboardWording(t *testing.T) {
+	e := newPreserveEnv(t)
+	page := e.call(http.MethodGet, "/admin/", nil).Body.String()
+	require.Contains(t, page, "Hide and preserve")
+	require.Contains(t, page, "Change to csam")
+	require.NotContains(t, page, "<img")
+	require.NotContains(t, page, "blob_url")
+}
+
+// Any other category still deletes.
+func TestRemove_OrdinaryReportStillDeletes(t *testing.T) {
+	e := newPreserveEnv(t)
+	id := e.report(e.hash, "copyright")
+	require.Equal(t, http.StatusOK, e.act(id, "removed").Code)
+	var n int
+	require.NoError(t, e.db.QueryRow(`SELECT COUNT(*) FROM blobs`).Scan(&n))
+	require.Zero(t, n)
+	require.Equal(t, "actioned", e.getReport(id).Status)
+}

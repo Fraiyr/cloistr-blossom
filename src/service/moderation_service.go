@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/db"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/metrics"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
 	"go.uber.org/zap"
 )
@@ -48,7 +51,9 @@ func (s *moderationService) CreateReport(ctx context.Context, reporterPubkey, bl
 
 	dbReport, err := s.queries.CreateReport(ctx, db.CreateReportParams{
 		ReporterPubkey: reporterPubkeyNull,
-		BlobHash:       blobHash,
+		// Blobs are stored under lowercase hashes; a report filed in uppercase
+		// would otherwise put a hash on the removed list that matches nothing.
+		BlobHash:       strings.ToLower(blobHash),
 		BlobUrl:        blobURL,
 		Reason:         string(reason),
 		Details:        detailsNull,
@@ -57,8 +62,18 @@ func (s *moderationService) CreateReport(ctx context.Context, reporterPubkey, bl
 	if err != nil {
 		return nil, err
 	}
+	if reason == core.ReportReasonCSAM {
+		s.alertCSAMReport(dbReport.ID)
+	}
 
 	return s.dbReportToCore(dbReport), nil
+}
+
+// alertCSAMReport raises the alert for a report entering the csam category.
+// The report id is all it may carry: no hash, key or address.
+func (s *moderationService) alertCSAMReport(id int32) {
+	metrics.CSAMReportsTotal.Inc()
+	s.log.Warn("csam report needs review", zap.Int32("report_id", id))
 }
 
 // GetReport returns a report by ID.
@@ -138,13 +153,39 @@ func (s *moderationService) GetPendingReportCount(ctx context.Context) (int64, e
 
 // ReviewReport marks a report as reviewed with an action.
 func (s *moderationService) ReviewReport(ctx context.Context, id int32, status core.ReportStatus, action core.ReportAction, reviewerPubkey string) error {
-	return s.queries.UpdateReportStatus(ctx, db.UpdateReportStatusParams{
+	rows, err := s.queries.UpdateReportStatus(ctx, db.UpdateReportStatusParams{
 		Status:     string(status),
 		ActionTaken: sql.NullString{String: string(action), Valid: true},
 		ReviewedBy: sql.NullString{String: reviewerPubkey, Valid: true},
 		ReviewedAt: sql.NullInt64{Int64: time.Now().Unix(), Valid: true},
 		ID:         id,
 	})
+	if err != nil || rows > 0 {
+		return err
+	}
+	if _, err := s.GetReport(ctx, id); err != nil {
+		return err
+	}
+	return core.ErrReportPreserved
+}
+
+// MarkReportCSAM moves a pending report into the csam category.
+func (s *moderationService) MarkReportCSAM(ctx context.Context, id int32) error {
+	report, err := s.GetReport(ctx, id)
+	if err != nil {
+		return err
+	}
+	rows, err := s.queries.MarkReportCSAM(ctx, id)
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return core.ErrReportNotPending
+	}
+	if report.Reason != core.ReportReasonCSAM {
+		s.alertCSAMReport(id)
+	}
+	return nil
 }
 
 // GetTransparencyStats returns public moderation statistics.
@@ -251,21 +292,34 @@ func (s *moderationService) ActionReport(ctx context.Context, reportID int32, ac
 		return err
 	}
 
+	hash := strings.ToLower(report.BlobHash)
+
+	// Evidence is never deleted. This looks at the file, not only at the
+	// report in hand: removing it over a sibling report would destroy it too.
+	// A failed check fails the action.
+	preserve, err := s.mustPreserve(ctx, report, hash)
+	if err != nil {
+		return err
+	}
+	if preserve {
+		return s.preserveReportedBlob(ctx, report, hash, action, reviewerPubkey)
+	}
+
 	switch action {
 	case core.ReportActionRemoved:
 		// The removed list comes first: from here on no route can store
 		// these bytes again, even if the delete below has to be retried.
-		if err := s.AddRemovedBlob(ctx, report.BlobHash, string(report.Reason), reviewerPubkey, reportID); err != nil {
+		if err := s.AddRemovedBlob(ctx, hash, string(report.Reason), reviewerPubkey, reportID); err != nil {
 			return fmt.Errorf("add to removed blobs: %w", err)
 		}
-		if err := s.removeReportedBlob(ctx, report.BlobHash); err != nil {
+		if err := s.removeReportedBlob(ctx, hash); err != nil {
 			return err
 		}
 
 	case core.ReportActionUserBanned:
 		// Only the record is needed to find the owner. Unknown is not
 		// "gone": a failed lookup fails the action and the report stays open.
-		blob, err := s.blobService.GetStoredDescriptor(ctx, report.BlobHash)
+		blob, err := s.blobService.GetStoredDescriptor(ctx, hash)
 		if err != nil && !errors.Is(err, core.ErrBlobNotFound) {
 			return fmt.Errorf("look up reported blob: %w", err)
 		}
@@ -285,11 +339,11 @@ func (s *moderationService) ActionReport(ctx context.Context, reportID int32, ac
 		}
 
 		// Add to removed blobs to prevent re-upload (BUD-09), then delete.
-		if err := s.AddRemovedBlob(ctx, report.BlobHash, string(report.Reason), reviewerPubkey, reportID); err != nil {
+		if err := s.AddRemovedBlob(ctx, hash, string(report.Reason), reviewerPubkey, reportID); err != nil {
 			return fmt.Errorf("add to removed blobs: %w", err)
 		}
 		if err == nil && blob != nil {
-			if err := s.blobService.DeleteFromHash(ctx, report.BlobHash); err != nil {
+			if err := s.blobService.DeleteFromHash(ctx, hash); err != nil {
 				return fmt.Errorf("delete reported blob: %w", err)
 			}
 		}
@@ -297,6 +351,84 @@ func (s *moderationService) ActionReport(ctx context.Context, reportID int32, ac
 
 	// Update report status
 	return s.ReviewReport(ctx, reportID, core.ReportStatusActioned, action, reviewerPubkey)
+}
+
+// mustPreserve reports whether acting on report must keep the file: the report
+// is in the csam category, the file is already preserved, or another report
+// that was not dismissed puts it there.
+func (s *moderationService) mustPreserve(ctx context.Context, report *core.Report, hash string) (bool, error) {
+	if report.Reason == core.ReportReasonCSAM || report.Status == core.ReportStatusPreserved {
+		return true, nil
+	}
+	preserved, err := s.queries.IsHashPreserved(ctx, hash)
+	if err != nil {
+		return false, fmt.Errorf("check preserved hash: %w", err)
+	}
+	if preserved {
+		return true, nil
+	}
+	reported, err := s.queries.HasCSAMReport(ctx, hash)
+	if err != nil {
+		return false, fmt.Errorf("check csam reports: %w", err)
+	}
+	return reported, nil
+}
+
+// preserveReportedBlob hides a file from everyone and blocks its return while
+// keeping every copy, the record, its owners and its times. The owners are
+// credited as for any removal, so nothing they can see differs from one. Every
+// step can be repeated, so a failed action can simply be retried.
+func (s *moderationService) preserveReportedBlob(ctx context.Context, report *core.Report, hash string, action core.ReportAction, reviewerPubkey string) error {
+	alreadyHidden, err := s.queries.IsHashRemoved(ctx, hash)
+	if err != nil {
+		return fmt.Errorf("check removed hash: %w", err)
+	}
+	// From here on every read refuses the hash and every delete skips it.
+	if err := s.AddRemovedBlob(ctx, hash, string(core.ReportReasonCSAM), reviewerPubkey, report.ID); err != nil {
+		return fmt.Errorf("add to removed blobs: %w", err)
+	}
+	if report.Status != core.ReportStatusPreserved {
+		if err := s.ReviewReport(ctx, report.ID, core.ReportStatusPreserved, action, reviewerPubkey); err != nil && !errors.Is(err, core.ErrReportPreserved) {
+			return fmt.Errorf("mark report preserved: %w", err)
+		}
+		metrics.ReportPreservedTimestamp.WithLabelValues(strconv.Itoa(int(report.ID))).SetToCurrentTime()
+		s.log.Warn("report preserved: file hidden, nothing deleted", zap.Int32("report_id", report.ID))
+	}
+
+	blob, err := s.blobService.GetStoredDescriptor(ctx, hash)
+	if errors.Is(err, core.ErrBlobNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("look up reported blob: %w", err)
+	}
+
+	if !alreadyHidden && s.quotaService != nil {
+		owners, err := s.blobService.ListReferenceOwners(ctx, hash)
+		if err != nil {
+			s.log.Error("failed to list owners to credit", zap.Int32("report_id", report.ID), zap.Error(err))
+		}
+		for _, owner := range owners {
+			if err := s.quotaService.DecrementUsage(ctx, owner, blob.Size); err != nil {
+				s.log.Error("failed to decrement user usage", zap.Error(err))
+			}
+		}
+	}
+
+	if action == core.ReportActionUserBanned && blob.Pubkey != "" {
+		if s.quotaService != nil {
+			if err := s.quotaService.BanUser(ctx, blob.Pubkey); err != nil {
+				s.log.Error("failed to ban user", zap.Error(err))
+			}
+		}
+		// The blocklist is the ban that works everywhere, so its failure must
+		// reach the moderator. The reason names no category: other admins and
+		// support read this list.
+		if _, err := s.AddToBlocklist(ctx, blob.Pubkey, fmt.Sprintf("Report action: report %d", report.ID), reviewerPubkey); err != nil {
+			return fmt.Errorf("add to blocklist: %w", err)
+		}
+	}
+	return nil
 }
 
 // removeReportedBlob deletes a reported blob and credits its owner. Only the
@@ -327,6 +459,11 @@ func (s *moderationService) removeReportedBlob(ctx context.Context, hash string)
 // IsHashRemoved checks if a blob hash has been removed and cannot be re-uploaded.
 func (s *moderationService) IsHashRemoved(ctx context.Context, hash string) (bool, error) {
 	return s.queries.IsHashRemoved(ctx, hash)
+}
+
+// IsHashPreserved checks if a blob is held as evidence.
+func (s *moderationService) IsHashPreserved(ctx context.Context, hash string) (bool, error) {
+	return s.queries.IsHashPreserved(ctx, hash)
 }
 
 // AddRemovedBlob marks a blob hash as removed to prevent re-upload.

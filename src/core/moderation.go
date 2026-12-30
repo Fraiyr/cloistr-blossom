@@ -19,6 +19,14 @@ var (
 	// ErrContentQuarantined is returned when the upload scan holds the bytes
 	// for review; nothing is stored.
 	ErrContentQuarantined = errors.New("content is pending review")
+	// ErrBlobPreserved is returned when something would delete a file that is
+	// held as evidence. Only operators see it; clients are told "not found".
+	ErrBlobPreserved = errors.New("blob is preserved and cannot be deleted")
+	// ErrReportPreserved is returned when a preserved report would be changed.
+	ErrReportPreserved = errors.New("report is preserved and cannot be changed")
+	// ErrReportNotPending is returned when a report already acted on would be
+	// moved to another category.
+	ErrReportNotPending = errors.New("only a pending report can change category")
 )
 
 // UploadScreen decides whether bytes may be stored at all. The blob service
@@ -31,6 +39,9 @@ type UploadScreen interface {
 type ReportReason string
 
 const (
+	// ReportReasonCSAM is the evidence category: acting on such a report
+	// hides the file from everyone and deletes nothing. On the removed list
+	// this reason is what marks a hash as preserved (the SQL guards test it).
 	ReportReasonCSAM      ReportReason = "csam"
 	ReportReasonIllegal   ReportReason = "illegal"
 	ReportReasonCopyright ReportReason = "copyright"
@@ -46,6 +57,9 @@ const (
 	ReportStatusReviewed  ReportStatus = "reviewed"
 	ReportStatusActioned  ReportStatus = "actioned"
 	ReportStatusDismissed ReportStatus = "dismissed"
+	// ReportStatusPreserved is final: the file is hidden and blocked, every
+	// copy is kept, and nothing in the app can end it.
+	ReportStatusPreserved ReportStatus = "preserved"
 )
 
 // ReportAction represents the action taken on a report.
@@ -123,7 +137,13 @@ type ReportService interface {
 	GetPendingReportCount(ctx context.Context) (int64, error)
 
 	// ReviewReport marks a report as reviewed with an action.
+	// It returns ErrReportPreserved for a preserved report.
 	ReviewReport(ctx context.Context, id int32, status ReportStatus, action ReportAction, reviewerPubkey string) error
+
+	// MarkReportCSAM moves a pending report into the csam category, so that
+	// acting on it preserves the file. There is no way back to a category
+	// whose actions delete.
+	MarkReportCSAM(ctx context.Context, id int32) error
 
 	// GetTransparencyStats returns public moderation statistics.
 	GetTransparencyStats(ctx context.Context) (*TransparencyStats, error)
@@ -156,13 +176,18 @@ type ModerationService interface {
 	BlocklistService
 
 	// ActionReport takes action on a report (remove blob, ban user, etc.)
-	// This is a convenience method that handles the full workflow.
+	// This is a convenience method that handles the full workflow. For a
+	// file with a csam report it hides and preserves instead of deleting.
 	ActionReport(ctx context.Context, reportID int32, action ReportAction, reviewerPubkey string) error
 
 	// Removed blob tracking (BUD-09)
 
 	// IsHashRemoved checks if a blob hash has been removed and cannot be re-uploaded.
 	IsHashRemoved(ctx context.Context, hash string) (bool, error)
+
+	// IsHashPreserved checks if a blob is held as evidence. Such a blob is
+	// also removed (IsHashRemoved is true) but must never be deleted.
+	IsHashPreserved(ctx context.Context, hash string) (bool, error)
 
 	// AddRemovedBlob marks a blob hash as removed to prevent re-upload.
 	AddRemovedBlob(ctx context.Context, hash, reason, removedBy string, reportID int32) error

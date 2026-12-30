@@ -306,6 +306,15 @@ func (s *mediaMirrorService) fromCache(ctx context.Context, key string) (*core.M
 		}
 		blob, err := s.blobs.GetFromHash(ctx, row.Sha256.String)
 		if err != nil {
+			// A removed file must not be fetched again, and its row must stay as
+			// it is: for a preserved file it records where the bytes came from.
+			removed, removedErr := s.queries.IsHashRemoved(ctx, row.Sha256.String)
+			if removedErr != nil {
+				return nil, core.NewMirrorError(core.MirrorStatusUnreachable, core.MirrorReasonStorage, ""), true
+			}
+			if removed {
+				return nil, core.NewMirrorError(core.MirrorStatusRefused, core.MirrorReasonStorage, ""), true
+			}
 			// The row says mirrored but the blob is gone -- evicted, or GC'd
 			// after its last reference went away. Re-fetch rather than serving
 			// a 404 for something we claim to have.

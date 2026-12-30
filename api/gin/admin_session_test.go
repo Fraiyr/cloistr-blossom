@@ -60,6 +60,11 @@ func (e *adminEnv) serverWith(wrap func(core.Services) core.Services) (*gin.Engi
 	conf := &config.Config{CdnUrl: "https://" + adminTestServer, AdminPubkey: e.pk}
 	conf.Storage.Backend = "local"
 	conf.Storage.Local.Path = e.t.TempDir()
+	conf.MaxUploadSizeBytes = 10 << 20
+	conf.AllowedMimeTypes = []string{"*"}
+	for _, resource := range []string{"UPLOAD", "GET", "LIST"} {
+		conf.AccessControlRules = append(conf.AccessControlRules, config.AccessControlRule{Action: "ALLOW", Pubkey: "ALL", Resource: resource})
+	}
 	log := zap.NewNop()
 	services := wrap(service.New(ctx, database, db.New(database), conf, nil, log))
 	return SetupRoutes(services, conf.CdnUrl, e.pk, conf, nil, log), database

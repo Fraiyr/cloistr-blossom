@@ -34,6 +34,18 @@ type AdminDeleteResult struct {
 func AdminDeleteBlob(ctx context.Context, services core.Services, hash string, dryRun bool) (*AdminDeleteResult, error) {
 	blobs := services.Blob()
 
+	// The database refuses to delete a preserved file anyway; say so up front,
+	// in the dry run too.
+	if moderation := services.Moderation(); moderation != nil {
+		preserved, err := moderation.IsHashPreserved(ctx, hash)
+		if err != nil {
+			return nil, fmt.Errorf("check preserved hash: %w", err)
+		}
+		if preserved {
+			return nil, core.ErrBlobPreserved
+		}
+	}
+
 	desc, err := blobs.GetStoredDescriptor(ctx, hash)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && desc == nil) {
 		return nil, core.ErrBlobNotFound

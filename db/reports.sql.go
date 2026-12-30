@@ -106,7 +106,7 @@ func (q *Queries) GetReportCountByBlobHash(ctx context.Context, blobHash string)
 const getReportStats = `-- name: GetReportStats :one
 SELECT
     COUNT(*) as total_reports,
-    COUNT(*) FILTER (WHERE status = 'actioned') as reports_actioned,
+    COUNT(*) FILTER (WHERE status IN ('actioned', 'preserved')) as reports_actioned,
     COUNT(*) FILTER (WHERE status = 'dismissed') as reports_dismissed,
     COUNT(*) FILTER (WHERE action_taken = 'removed') as blobs_removed,
     COUNT(*) FILTER (WHERE action_taken = 'user_banned') as users_banned
@@ -132,6 +132,22 @@ func (q *Queries) GetReportStats(ctx context.Context) (GetReportStatsRow, error)
 		&i.UsersBanned,
 	)
 	return i, err
+}
+
+const hasCSAMReport = `-- name: HasCSAMReport :one
+SELECT EXISTS(
+    SELECT 1 FROM reports
+    WHERE lower(blob_hash) = $1 AND reason = 'csam' AND status <> 'dismissed'
+) as has_report
+`
+
+// True while any report that was not dismissed puts the file in this category,
+// so acting on a sibling report about the same file cannot delete it.
+func (q *Queries) HasCSAMReport(ctx context.Context, blobHash string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasCSAMReport, blobHash)
+	var has_report bool
+	err := row.Scan(&has_report)
+	return has_report, err
 }
 
 const listAllReports = `-- name: ListAllReports :many
@@ -320,10 +336,24 @@ func (q *Queries) ListReportsByStatus(ctx context.Context, arg ListReportsByStat
 	return items, nil
 }
 
-const updateReportStatus = `-- name: UpdateReportStatus :exec
+const markReportCSAM = `-- name: MarkReportCSAM :execrows
+UPDATE reports
+SET reason = 'csam'
+WHERE id = $1 AND status = 'pending'
+`
+
+func (q *Queries) MarkReportCSAM(ctx context.Context, id int32) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markReportCSAM, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updateReportStatus = `-- name: UpdateReportStatus :execrows
 UPDATE reports
 SET status = $1, action_taken = $2, reviewed_by = $3, reviewed_at = $4
-WHERE id = $5
+WHERE id = $5 AND status <> 'preserved'
 `
 
 type UpdateReportStatusParams struct {
@@ -334,13 +364,17 @@ type UpdateReportStatusParams struct {
 	ID          int32
 }
 
-func (q *Queries) UpdateReportStatus(ctx context.Context, arg UpdateReportStatusParams) error {
-	_, err := q.db.ExecContext(ctx, updateReportStatus,
+// 'preserved' has no way out through the app.
+func (q *Queries) UpdateReportStatus(ctx context.Context, arg UpdateReportStatusParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateReportStatus,
 		arg.Status,
 		arg.ActionTaken,
 		arg.ReviewedBy,
 		arg.ReviewedAt,
 		arg.ID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

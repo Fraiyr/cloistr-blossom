@@ -190,10 +190,16 @@ func (s *expirationService) cleanupExpiredLocked(ctx context.Context) (int, erro
 
 		// Remove the database record first so an expired blob never re-surfaces
 		// even if the storage delete fails (it is retried next run otherwise).
-		if err := s.queries.DeleteBlobFromHash(ctx, blob.Hash); err != nil {
+		rows, err := s.queries.DeleteBlobFromHash(ctx, blob.Hash)
+		if err != nil {
 			s.log.Warn("failed to delete expired blob record",
 				zap.String("hash", blob.Hash),
 				zap.Error(err))
+			continue
+		}
+		if rows == 0 {
+			// Preserved as evidence, or deleted by someone else, since the
+			// listing: not ours to remove from storage or to credit.
 			continue
 		}
 

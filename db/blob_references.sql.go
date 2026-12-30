@@ -44,7 +44,10 @@ func (q *Queries) CreateBlobReference(ctx context.Context, arg CreateBlobReferen
 
 const deleteBlobReference = `-- name: DeleteBlobReference :execrows
 DELETE FROM blob_references
-WHERE pubkey = $1 AND hash = $2
+WHERE blob_references.pubkey = $1 AND blob_references.hash = $2
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blob_references.hash AND rb.reason = 'csam'
+  )
 `
 
 type DeleteBlobReferenceParams struct {
@@ -52,6 +55,7 @@ type DeleteBlobReferenceParams struct {
 	Hash   string
 }
 
+// Who uploaded a preserved file, and when, is evidence too.
 func (q *Queries) DeleteBlobReference(ctx context.Context, arg DeleteBlobReferenceParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteBlobReference, arg.Pubkey, arg.Hash)
 	if err != nil {

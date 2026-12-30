@@ -246,6 +246,30 @@ var (
 
 	// Garbage-collection / reconciliation metrics
 
+	// CSAMReportsTotal counts reports entering the csam category, filed or
+	// moved there by a moderator. It exists from startup at 0, so increase()
+	// sees the first one.
+	CSAMReportsTotal = promauto.NewCounter(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "csam_reports_total",
+			Help:      "Total reports entering the csam category; each needs a person",
+		},
+	)
+
+	// ReportPreservedTimestamp is when a report was preserved, by report id.
+	// A timestamp and not a counter: a series that first appears at 1 never
+	// shows an increase(), so a counter by id would not alert. Only an admin
+	// action creates a series, so the label stays small.
+	ReportPreservedTimestamp = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: namespace,
+			Name:      "report_preserved_timestamp_seconds",
+			Help:      "Unix time a report was preserved, by report id",
+		},
+		[]string{"report_id"},
+	)
+
 	// OrphanedBlobs tracks blobs whose reference bookkeeping has drifted.
 	// kind is one of: "zero_ref" (ref_count <= 0) or "ownerless" (no
 	// blob_references row). Updated whenever a reconcile report runs.

@@ -72,5 +72,6 @@ SET used_bytes = (
     FROM blobs b
     INNER JOIN blob_references br ON b.hash = br.hash
     WHERE br.pubkey = users.pubkey
+      AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash)
 ), updated_at = $1
 WHERE users.pubkey = $2;

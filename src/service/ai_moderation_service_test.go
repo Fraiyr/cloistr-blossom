@@ -195,6 +195,12 @@ func (m *mockModerationService) ActionReport(ctx context.Context, reportID int32
 	return m.ReviewReport(ctx, reportID, core.ReportStatusActioned, action, reviewerPubkey)
 }
 
+func (m *mockModerationService) MarkReportCSAM(ctx context.Context, id int32) error { return nil }
+
+func (m *mockModerationService) IsHashPreserved(ctx context.Context, hash string) (bool, error) {
+	return m.removedHashes[hash] == string(core.ReportReasonCSAM), nil
+}
+
 func (m *mockModerationService) IsHashRemoved(ctx context.Context, hash string) (bool, error) {
 	_, exists := m.removedHashes[hash]
 	return exists, nil

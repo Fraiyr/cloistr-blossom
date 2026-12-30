@@ -10,6 +10,9 @@
 --
 -- A divergence between the two counts is itself a health signal: it means the
 -- ref_count column disagrees with the blob_references join table.
+--
+-- A preserved file (removed list, reason csam) is evidence and is never
+-- counted, listed or deleted here, whoever owns it.
 
 -- name: CountZeroRefBlobs :one
 SELECT COUNT(*) AS count
@@ -21,7 +24,10 @@ SELECT COUNT(*) AS count
 FROM blobs b
 WHERE NOT EXISTS (
     SELECT 1 FROM blob_references br WHERE br.hash = b.hash
-);
+)
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash AND rb.reason = 'csam'
+  );
 
 -- name: ListOwnerlessBlobs :many
 -- Blobs with no owner in blob_references, oldest first. Bounded by $1 so a
@@ -31,6 +37,9 @@ FROM blobs b
 WHERE NOT EXISTS (
     SELECT 1 FROM blob_references br WHERE br.hash = b.hash
 )
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash AND rb.reason = 'csam'
+  )
 ORDER BY b.created ASC
 LIMIT $1;
 
@@ -45,4 +54,7 @@ WHERE blobs.hash = $1
   AND NOT EXISTS (
     SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash
 )
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
+  )
 RETURNING blobs.hash;

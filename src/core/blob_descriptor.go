@@ -112,8 +112,8 @@ type BlobStorage interface {
 	// the returned Blob has a nil Blob field.
 	GetDescriptor(ctx context.Context, sha256 string) (*Blob, error)
 	// GetStoredDescriptor is GetDescriptor for moderation and admin removal:
-	// it also finds a stored blob that is not served (one without an owner),
-	// which every other lookup reports as not found. Never use it to answer a
+	// it also finds a stored blob that is not served (one without an owner, or
+	// on the removed list), which every other lookup reports as not found. Never use it to answer a
 	// client.
 	GetStoredDescriptor(ctx context.Context, sha256 string) (*Blob, error)
 	GetFromPubkey(ctx context.Context, pubkey string) ([]*Blob, error)

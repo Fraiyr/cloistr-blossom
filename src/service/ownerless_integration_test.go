@@ -92,4 +92,7 @@ func TestSave_NoFileWithoutOwner_Postgres(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, exists, "the rival's object must survive the cleanup")
 	})
+	t.Run("preserved file survives every deletion", func(t *testing.T) {
+		requirePreservedSurvivesEverything(t, database, db.New(database), local, blobs)
+	})
 }

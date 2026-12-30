@@ -387,6 +387,21 @@ func adminDashboardHTML(stats AdminStats) string {
         </div>
 
         <div class="section">
+            <h2>Pending reports</h2>
+            <p><small>No file is ever shown here. For csam, nothing is deleted: the file is hidden from everyone and every copy is kept.</small></p>
+            <div id="reports-list">
+                <div class="loading">Loading reports...</div>
+            </div>
+        </div>
+
+        <div class="section">
+            <h2>Preserved reports</h2>
+            <div id="preserved-list">
+                <div class="loading">Loading reports...</div>
+            </div>
+        </div>
+
+        <div class="section">
             <h2>Users</h2>
             <div id="users-list">
                 <div class="loading">Loading users...</div>
@@ -476,12 +491,148 @@ func adminDashboardHTML(stats AdminStats) string {
             loadUsers();
         }
 
+        // Report text comes from strangers: build nodes with textContent, never
+        // HTML, and never a link or image to the reported file.
+        function reportTable(reports, withActions) {
+            const table = document.createElement('table');
+            const head = table.createTHead().insertRow();
+            ['ID', 'Reason', 'File hash', 'Details', withActions ? 'Actions' : 'Status'].forEach(h => {
+                const th = document.createElement('th');
+                th.textContent = h;
+                head.appendChild(th);
+            });
+            const body = table.createTBody();
+            reports.forEach(r => {
+                const row = body.insertRow();
+                [String(r.id), r.reason, r.blob_hash, r.details || ''].forEach(text => {
+                    row.insertCell().textContent = text;
+                });
+                const last = row.insertCell();
+                if (!withActions) {
+                    last.textContent = 'Hidden from everyone, every copy kept';
+                    return;
+                }
+                const button = (label, style, onclick) => {
+                    const b = document.createElement('button');
+                    b.className = 'btn ' + style;
+                    b.textContent = label;
+                    b.onclick = onclick;
+                    last.appendChild(b);
+                };
+                const csam = r.reason === 'csam';
+                button(csam ? 'Hide and preserve' : 'Remove', 'btn-danger', () => actOnReport(r.id, 'removed',
+                    csam ? 'Hide this file from everyone and keep every copy? This cannot be undone here.' : 'Delete this file for everyone?'));
+                button(csam ? 'Hide, preserve and ban uploader' : 'Remove and ban uploader', 'btn-danger', () => actOnReport(r.id, 'user_banned',
+                    csam ? 'Hide this file, keep every copy, and ban the uploader?' : 'Delete this file and ban the uploader?'));
+                if (!csam) {
+                    button('Change to csam', 'btn-primary', () => sendReport(r.id, '', 'PATCH', { reason: 'csam' }));
+                }
+                button('Dismiss', 'btn-primary', () => actOnReport(r.id, 'dismissed', 'Dismiss this report?'));
+            });
+            return table;
+        }
+
+        async function loadReports(status, elementId, withActions) {
+            const el = document.getElementById(elementId);
+            try {
+                const resp = await fetch('/admin/api/reports?limit=100&status=' + status);
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                const reports = await resp.json();
+                el.textContent = reports.length ? '' : 'None';
+                if (reports.length) el.appendChild(reportTable(reports, withActions));
+            } catch (err) {
+                el.textContent = 'Failed to load reports';
+            }
+        }
+
+        function refreshReports() {
+            loadReports('pending', 'reports-list', true);
+            loadReports('preserved', 'preserved-list', false);
+        }
+
+        async function sendReport(id, path, method, body) {
+            const resp = await fetch('/admin/api/reports/' + id + path, {
+                method: method,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+            });
+            if (!resp.ok) alert('That did not work (HTTP ' + resp.status + '). The report is unchanged or only partly handled; try again.');
+            refreshReports();
+        }
+
+        function actOnReport(id, action, question) {
+            if (confirm(question)) sendReport(id, '/action', 'POST', { action: action });
+        }
+
         // Initialize
         checkAuth();
+        refreshReports();
         loadUsers();
     </script>
 </body>
 </html>`
+}
+
+// adminReportFrom builds the admin view of a report. A csam report carries no
+// file address, so no page or tool can show a preview of the file.
+func adminReportFrom(r *core.Report) AdminReport {
+	report := AdminReport{
+		ID:             r.ID,
+		ReporterPubkey: r.ReporterPubkey,
+		BlobHash:       r.BlobHash,
+		BlobURL:        r.BlobURL,
+		Reason:         string(r.Reason),
+		Details:        r.Details,
+		Status:         string(r.Status),
+		ActionTaken:    string(r.ActionTaken),
+		ReviewedBy:     r.ReviewedBy,
+		CreatedAt:      r.CreatedAt,
+		ReviewedAt:     r.ReviewedAt,
+	}
+	if r.Reason == core.ReportReasonCSAM || r.Status == core.ReportStatusPreserved {
+		report.BlobURL = ""
+	}
+	return report
+}
+
+// abortOnReportError answers for a failed report change.
+func abortOnReportError(ctx *gin.Context, err error) {
+	switch {
+	case errors.Is(err, core.ErrReportNotFound):
+		clerrors.NotFound(clerrors.CodeResourceNotFound, core.ErrReportNotFound.Error()).Abort(ctx)
+	case errors.Is(err, core.ErrReportPreserved), errors.Is(err, core.ErrReportNotPending):
+		clerrors.Conflict(clerrors.CodeResourceConflict, err.Error()).Abort(ctx)
+	default:
+		clerrors.InternalError(clerrors.CodeInternalError, err.Error()).Abort(ctx)
+	}
+}
+
+// ReportReasonRequest is the request body for changing a report's category.
+type ReportReasonRequest struct {
+	Reason string `json:"reason" binding:"required"`
+}
+
+// setReportReason handles PATCH /admin/api/reports/:id. The only change
+// allowed is into the csam category, before the report is acted on: moving a
+// report out of it would make its file deletable.
+func setReportReason(services core.Services) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		id, err := strconv.ParseInt(ctx.Param("id"), 10, 32)
+		if err != nil {
+			clerrors.BadRequest(clerrors.CodeInvalidInput, "invalid report ID").Abort(ctx)
+			return
+		}
+		var req ReportReasonRequest
+		if err := ctx.ShouldBindJSON(&req); err != nil || req.Reason != string(core.ReportReasonCSAM) {
+			clerrors.BadRequest(clerrors.CodeInvalidInput, "a report can only be moved to the csam category").Abort(ctx)
+			return
+		}
+		if err := services.Moderation().MarkReportCSAM(ctx.Request.Context(), int32(id)); err != nil {
+			abortOnReportError(ctx, err)
+			return
+		}
+		ctx.JSON(http.StatusOK, gin.H{"message": "report moved to csam"})
+	}
 }
 
 // listReports returns a paginated list of reports.
@@ -516,19 +667,7 @@ func listReports(services core.Services) gin.HandlerFunc {
 
 		adminReports := make([]AdminReport, len(reports))
 		for i, r := range reports {
-			adminReports[i] = AdminReport{
-				ID:             r.ID,
-				ReporterPubkey: r.ReporterPubkey,
-				BlobHash:       r.BlobHash,
-				BlobURL:        r.BlobURL,
-				Reason:         string(r.Reason),
-				Details:        r.Details,
-				Status:         string(r.Status),
-				ActionTaken:    string(r.ActionTaken),
-				ReviewedBy:     r.ReviewedBy,
-				CreatedAt:      r.CreatedAt,
-				ReviewedAt:     r.ReviewedAt,
-			}
+			adminReports[i] = adminReportFrom(r)
 		}
 
 		ctx.JSON(http.StatusOK, adminReports)
@@ -555,19 +694,7 @@ func getReport(services core.Services) gin.HandlerFunc {
 			return
 		}
 
-		ctx.JSON(http.StatusOK, AdminReport{
-			ID:             report.ID,
-			ReporterPubkey: report.ReporterPubkey,
-			BlobHash:       report.BlobHash,
-			BlobURL:        report.BlobURL,
-			Reason:         string(report.Reason),
-			Details:        report.Details,
-			Status:         string(report.Status),
-			ActionTaken:    string(report.ActionTaken),
-			ReviewedBy:     report.ReviewedBy,
-			CreatedAt:      report.CreatedAt,
-			ReviewedAt:     report.ReviewedAt,
-		})
+		ctx.JSON(http.StatusOK, adminReportFrom(report))
 	}
 }
 
@@ -610,7 +737,7 @@ func actionReport(services core.Services) gin.HandlerFunc {
 				core.ReportActionNone,
 				adminPubkey,
 			); err != nil {
-				clerrors.InternalError(clerrors.CodeInternalError, err.Error()).Abort(ctx)
+				abortOnReportError(ctx, err)
 				return
 			}
 			ctx.JSON(http.StatusOK, gin.H{"message": "report dismissed"})
@@ -621,7 +748,7 @@ func actionReport(services core.Services) gin.HandlerFunc {
 		}
 
 		if err := services.Moderation().ActionReport(ctx.Request.Context(), int32(id), action, adminPubkey); err != nil {
-			clerrors.InternalError(clerrors.CodeInternalError, err.Error()).Abort(ctx)
+			abortOnReportError(ctx, err)
 			return
 		}
 
@@ -772,6 +899,7 @@ func RegisterAdminRoutes(r *gin.Engine, services core.Services, publicURL, admin
 	protectedAPI.GET("/reports", listReports(services))
 	protectedAPI.GET("/reports/pending/count", getPendingReportCount(services))
 	protectedAPI.GET("/reports/:id", getReport(services))
+	protectedAPI.PATCH("/reports/:id", setReportReason(services))
 	protectedAPI.POST("/reports/:id/action", actionReport(services))
 
 	// Blocklist management
