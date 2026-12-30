@@ -160,6 +160,9 @@ func (c *BatchController) BatchDownload(ctx *gin.Context) {
 	case errors.Is(err, core.ErrBatchTooManyFiles), errors.Is(err, core.ErrBatchBadRequest):
 		clerrors.BadRequest(clerrors.CodeInvalidInput, err.Error()).Abort(ctx)
 		return
+	case errors.Is(err, core.ErrBlobUnavailable):
+		abortLookupUnavailable(ctx)
+		return
 	case err != nil:
 		clerrors.InternalError(clerrors.CodeInternalError, err.Error()).Abort(ctx)
 		return
@@ -239,6 +242,10 @@ func (c *BatchController) BatchStatus(ctx *gin.Context) {
 	response, err := c.batch.Status(ctx.Request.Context(), &req)
 	if errors.Is(err, core.ErrBatchTooManyFiles) {
 		clerrors.BadRequest(clerrors.CodeInvalidInput, err.Error()).Abort(ctx)
+		return
+	}
+	if errors.Is(err, core.ErrBlobUnavailable) {
+		abortLookupUnavailable(ctx)
 		return
 	}
 	if err != nil {

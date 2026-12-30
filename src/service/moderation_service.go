@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/db"
@@ -251,30 +253,22 @@ func (s *moderationService) ActionReport(ctx context.Context, reportID int32, ac
 
 	switch action {
 	case core.ReportActionRemoved:
-		// Get the blob to find the owner
-		blob, err := s.blobService.GetFromHash(ctx, report.BlobHash)
-		if err == nil && blob != nil {
-			// Delete the blob
-			if err := s.blobService.DeleteFromHash(ctx, report.BlobHash); err != nil {
-				s.log.Error("failed to delete blob", zap.Error(err), zap.String("hash", report.BlobHash))
-			}
-
-			// Decrement user's usage
-			if s.quotaService != nil && blob.Pubkey != "" {
-				if err := s.quotaService.DecrementUsage(ctx, blob.Pubkey, blob.Size); err != nil {
-					s.log.Error("failed to decrement user usage", zap.Error(err))
-				}
-			}
-		}
-
-		// Add to removed blobs to prevent re-upload (BUD-09)
+		// The removed list comes first: from here on no route can store
+		// these bytes again, even if the delete below has to be retried.
 		if err := s.AddRemovedBlob(ctx, report.BlobHash, string(report.Reason), reviewerPubkey, reportID); err != nil {
-			s.log.Error("failed to add to removed blobs", zap.Error(err), zap.String("hash", report.BlobHash))
+			return fmt.Errorf("add to removed blobs: %w", err)
+		}
+		if err := s.removeReportedBlob(ctx, report.BlobHash); err != nil {
+			return err
 		}
 
 	case core.ReportActionUserBanned:
-		// Get the blob to find the owner
-		blob, err := s.blobService.GetFromHash(ctx, report.BlobHash)
+		// Only the record is needed to find the owner. Unknown is not
+		// "gone": a failed lookup fails the action and the report stays open.
+		blob, err := s.blobService.GetDescriptor(ctx, report.BlobHash)
+		if err != nil && !errors.Is(err, core.ErrBlobNotFound) {
+			return fmt.Errorf("look up reported blob: %w", err)
+		}
 		if err == nil && blob != nil && blob.Pubkey != "" {
 			// Ban the user
 			if s.quotaService != nil {
@@ -288,20 +282,46 @@ func (s *moderationService) ActionReport(ctx context.Context, reportID int32, ac
 				s.log.Error("failed to add to blocklist", zap.Error(err))
 			}
 
-			// Delete the blob
-			if err := s.blobService.DeleteFromHash(ctx, report.BlobHash); err != nil {
-				s.log.Error("failed to delete blob", zap.Error(err), zap.String("hash", report.BlobHash))
-			}
 		}
 
-		// Add to removed blobs to prevent re-upload (BUD-09)
+		// Add to removed blobs to prevent re-upload (BUD-09), then delete.
 		if err := s.AddRemovedBlob(ctx, report.BlobHash, string(report.Reason), reviewerPubkey, reportID); err != nil {
-			s.log.Error("failed to add to removed blobs", zap.Error(err), zap.String("hash", report.BlobHash))
+			return fmt.Errorf("add to removed blobs: %w", err)
+		}
+		if err == nil && blob != nil {
+			if err := s.blobService.DeleteFromHash(ctx, report.BlobHash); err != nil {
+				return fmt.Errorf("delete reported blob: %w", err)
+			}
 		}
 	}
 
 	// Update report status
 	return s.ReviewReport(ctx, reportID, core.ReportStatusActioned, action, reviewerPubkey)
+}
+
+// removeReportedBlob deletes a reported blob and credits its owner. Only the
+// record is read: content missing from object storage must not stop the
+// removal. A blob already gone is done; any other failure is returned so the
+// report is not marked as actioned while the file is still there.
+func (s *moderationService) removeReportedBlob(ctx context.Context, hash string) error {
+	blob, err := s.blobService.GetDescriptor(ctx, hash)
+	if errors.Is(err, core.ErrBlobNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("look up reported blob: %w", err)
+	}
+	if err := s.blobService.DeleteFromHash(ctx, hash); err != nil {
+		return fmt.Errorf("delete reported blob: %w", err)
+	}
+	if s.quotaService != nil && blob.Pubkey != "" {
+		if err := s.quotaService.DecrementUsage(ctx, blob.Pubkey, blob.Size); err != nil {
+			// The file is gone; a usage figure that is too high is the lesser
+			// failure and recalculation corrects it.
+			s.log.Error("failed to decrement user usage", zap.Error(err))
+		}
+	}
+	return nil
 }
 
 // IsHashRemoved checks if a blob hash has been removed and cannot be re-uploaded.

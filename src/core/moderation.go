@@ -14,7 +14,18 @@ var (
 	ErrAlreadyBlocked = errors.New("pubkey is already blocked")
 	// ErrHashRemoved is returned when trying to upload a removed blob hash.
 	ErrHashRemoved = errors.New("blob hash has been removed and cannot be re-uploaded")
+	// ErrContentBlocked is returned when the upload scan blocks the bytes.
+	ErrContentBlocked = errors.New("content blocked by automated moderation")
+	// ErrContentQuarantined is returned when the upload scan holds the bytes
+	// for review; nothing is stored.
+	ErrContentQuarantined = errors.New("content is pending review")
 )
+
+// UploadScreen decides whether bytes may be stored at all. The blob service
+// calls it on every save, whatever route the bytes came in by.
+type UploadScreen interface {
+	Screen(ctx context.Context, pubkey, hash string, data []byte) error
+}
 
 // ReportReason represents the type of content being reported.
 type ReportReason string

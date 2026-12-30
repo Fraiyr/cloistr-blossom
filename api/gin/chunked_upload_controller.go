@@ -136,6 +136,9 @@ func (h *ChunkedUploadHandler) completeUpload() gin.HandlerFunc {
 
 		response, err := h.service.CompleteUpload(ctx, sessionID, req.Hash)
 		if err != nil {
+			if abortOnUploadRefusal(ctx, err) {
+				return
+			}
 			switch err {
 			case core.ErrSessionNotFound:
 				clerrors.NotFound(clerrors.CodeResourceNotFound, "session not found").Abort(ctx)

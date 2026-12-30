@@ -300,6 +300,10 @@ func New(
 		log.Fatal("failed to initialize AI moderation service", zap.Error(err))
 	}
 	log.Info("AI moderation service initialized")
+	// Every save runs the scan, not only the plain upload route.
+	if b, ok := blobService.(interface{ setUploadScreen(core.UploadScreen) }); ok {
+		b.setUploadScreen(newAIUploadScreen(aiModerationService, log))
+	}
 
 	// Initialize federation service
 	federationService, err := NewFederationService(

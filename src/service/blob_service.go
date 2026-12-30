@@ -24,6 +24,35 @@ type blobService struct {
 	encryptor  *encryption.Encryptor
 	cdnBaseUrl string
 	log        *zap.Logger
+	// screen, when set, scans bytes before they are stored (see
+	// setUploadScreen). The removed-hash check does not depend on it.
+	screen core.UploadScreen
+}
+
+// setUploadScreen installs the content scan. It is set after construction
+// because the scan is built from services that themselves need this one.
+func (r *blobService) setUploadScreen(screen core.UploadScreen) {
+	r.screen = screen
+}
+
+// checkMayStore refuses bytes that must never be stored: a hash on the
+// removed list, or content the upload scan blocks. It runs inside
+// SaveWithDedup so that no upload route can skip it. A removed list that
+// cannot be read refuses the save: unknown is not "allowed".
+func (r *blobService) checkMayStore(ctx context.Context, pubkey, sha256 string, data []byte) error {
+	removed, err := r.queries.IsHashRemoved(ctx, sha256)
+	if err != nil {
+		return fmt.Errorf("check removed hash: %w: %w", core.ErrBlobUnavailable, err)
+	}
+	if removed {
+		return core.ErrHashRemoved
+	}
+	if r.screen != nil {
+		if err := r.screen.Screen(ctx, pubkey, sha256, data); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func NewBlobService(
@@ -545,6 +574,12 @@ func (r *blobService) SaveWithDedup(
 	created int64,
 	encryptionMode core.EncryptionMode,
 ) (*core.Blob, bool, error) {
+	// Before anything else, including adding a reference to bytes already
+	// stored: a removed blob must not come back to anyone by any route.
+	if err := r.checkMayStore(ctx, pubkey, sha256, blob); err != nil {
+		return nil, false, err
+	}
+
 	// Check if blob already exists
 	existingBlob, err := r.queries.GetBlobFromHash(ctx, sha256)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

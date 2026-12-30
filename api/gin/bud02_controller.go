@@ -11,7 +11,6 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/metrics"
 	bud02 "git.aegis-hq.xyz/coldforge/cloistr-blossom/src/bud-02"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
-	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/pkg/hashing"
 	"github.com/gin-gonic/gin"
 )
 
@@ -76,46 +75,6 @@ func uploadBlob(
 			return
 		}
 
-		// AI content moderation scanning
-		if aiMod := services.AIModeration(); aiMod != nil && aiMod.IsEnabled() {
-			mimeType := ctx.GetHeader("Content-Type")
-			if aiMod.ShouldScan(mimeType, int64(len(bodyBytes))) {
-				hash, _ := hashing.Hash(bodyBytes)
-				scanReq := &core.ScanRequest{
-					Hash:     hash,
-					Data:     bodyBytes,
-					MimeType: mimeType,
-					Size:     int64(len(bodyBytes)),
-					Pubkey:   pubkey,
-				}
-
-				result, err := aiMod.ScanContent(ctx.Request.Context(), scanReq)
-				if err == nil {
-					switch result.RecommendedAction {
-					case core.ScanActionBlock:
-						metrics.BlockedUploadsTotal.Inc()
-						clerrors.Forbidden(clerrors.CodeAccessDenied, "content blocked by automated moderation").Abort(ctx)
-						return
-					case core.ScanActionQuarantine:
-						// Quarantine the content for review
-						_ = aiMod.QuarantineBlob(ctx.Request.Context(), hash, pubkey, result)
-						ctx.AbortWithStatusJSON(
-							http.StatusAccepted,
-							gin.H{
-								"message": "content is pending review",
-								"status":  "quarantined",
-								"hash":    hash,
-							},
-						)
-						return
-					case core.ScanActionFlag:
-						// Allow but create a report for human review
-						// The upload will continue normally
-					}
-				}
-			}
-		}
-
 		blobDescriptor, err := bud02.UploadBlob(
 			ctx.Request.Context(),
 			services,
@@ -130,6 +89,9 @@ func uploadBlob(
 			metrics.UploadsTotal.WithLabelValues("error", string(encryptionMode)).Inc()
 			if errors.Is(err, core.ErrBlobUnavailable) {
 				abortLookupUnavailable(ctx)
+				return
+			}
+			if abortOnScreenRefusal(ctx, err) {
 				return
 			}
 			clerrors.BadRequest(clerrors.CodeUploadFailed, err.Error()).Abort(ctx)
@@ -292,4 +254,37 @@ func deleteBlob(
 
 		ctx.Status(http.StatusOK)
 	}
+}
+
+// abortOnScreenRefusal answers for an upload the content scan refused and
+// reports whether it did. The scan runs inside the blob service on every
+// save, so every upload route maps its refusals the same way.
+func abortOnScreenRefusal(ctx *gin.Context, err error) bool {
+	switch {
+	case errors.Is(err, core.ErrContentBlocked):
+		clerrors.Forbidden(clerrors.CodeAccessDenied, core.ErrContentBlocked.Error()).Abort(ctx)
+	case errors.Is(err, core.ErrContentQuarantined):
+		ctx.AbortWithStatusJSON(http.StatusAccepted, gin.H{
+			"message": core.ErrContentQuarantined.Error(),
+			"status":  "quarantined",
+		})
+	default:
+		return false
+	}
+	return true
+}
+
+// abortOnUploadRefusal answers for a save the blob service refused before
+// storing anything, and reports whether it did: 503 when the removed list
+// could not be read, 403 for a removed hash, and the scan's own answers.
+func abortOnUploadRefusal(ctx *gin.Context, err error) bool {
+	switch {
+	case errors.Is(err, core.ErrBlobUnavailable):
+		abortLookupUnavailable(ctx)
+	case errors.Is(err, core.ErrHashRemoved):
+		clerrors.Forbidden(clerrors.CodeAccessDenied, core.ErrHashRemoved.Error()).Abort(ctx)
+	default:
+		return abortOnScreenRefusal(ctx, err)
+	}
+	return true
 }

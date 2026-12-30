@@ -147,6 +147,9 @@ func uploadMedia(
 		)
 		if err != nil {
 			metrics.ErrorsTotal.WithLabelValues("media_save").Inc()
+			if abortOnUploadRefusal(ctx, err) {
+				return
+			}
 			clerrors.InternalError(clerrors.CodeInternalError, fmt.Sprintf("failed to save processed media: %s", err.Error())).Abort(ctx)
 			return
 		}
@@ -220,6 +223,11 @@ func getThumbnail(
 
 		// Generate thumbnail
 		result, err := services.Media().GetThumbnail(ctx.Request.Context(), hash, width, height)
+		if errors.Is(err, core.ErrBlobUnavailable) {
+			// Unknown is not "not found": the file may well exist.
+			abortLookupUnavailable(ctx)
+			return
+		}
 		if err != nil {
 			clerrors.NotFound(clerrors.CodeResourceNotFound, "blob not found or not an image").Abort(ctx)
 			return
