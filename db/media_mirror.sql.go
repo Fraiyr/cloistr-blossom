@@ -42,6 +42,10 @@ func (q *Queries) CountMirroredMediaForBlob(ctx context.Context, sha256 sql.Null
 const deleteMirroredMedia = `-- name: DeleteMirroredMedia :exec
 DELETE FROM mirrored_media
 WHERE url_hash = $1
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = mirrored_media.sha256 AND rb.reason = 'csam'
+  )
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = mirrored_media.sha256 AND r.reason = 'csam' AND r.status = 'pending')
 `
 
 func (q *Queries) DeleteMirroredMedia(ctx context.Context, urlHash string) error {
@@ -102,6 +106,10 @@ const listMirroredMediaLRU = `-- name: ListMirroredMediaLRU :many
 SELECT url_hash, sha256, size
 FROM mirrored_media
 WHERE status = 'ok'
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = mirrored_media.sha256 AND rb.reason = 'csam'
+  )
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = mirrored_media.sha256 AND r.reason = 'csam' AND r.status = 'pending')
 ORDER BY accessed_at ASC, fetched_at ASC
 LIMIT $1
 `
@@ -141,8 +149,14 @@ const sumMirroredMediaSize = `-- name: SumMirroredMediaSize :one
 SELECT CAST(COALESCE(SUM(size), 0) AS BIGINT) AS total
 FROM mirrored_media
 WHERE status = 'ok'
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = mirrored_media.sha256 AND rb.reason = 'csam'
+  )
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = mirrored_media.sha256 AND r.reason = 'csam' AND r.status = 'pending')
 `
 
+// Preserved files, and those with an open csam report, are kept as evidence and cannot be evicted, so they do not
+// count against the cache.
 // Total bytes held by successfully mirrored objects. Failure rows are excluded
 // because they hold no bytes.
 // CAST(... AS BIGINT), not Postgres's ::BIGINT shorthand: the same generated

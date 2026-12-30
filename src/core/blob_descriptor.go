@@ -112,8 +112,8 @@ type BlobStorage interface {
 	// the returned Blob has a nil Blob field.
 	GetDescriptor(ctx context.Context, sha256 string) (*Blob, error)
 	// GetStoredDescriptor is GetDescriptor for moderation and admin removal:
-	// it also finds a stored blob that is not served (one without an owner),
-	// which every other lookup reports as not found. Never use it to answer a
+	// it also finds a stored blob that is not served (one without an owner, or
+	// on the removed list), which every other lookup reports as not found. Never use it to answer a
 	// client.
 	GetStoredDescriptor(ctx context.Context, sha256 string) (*Blob, error)
 	GetFromPubkey(ctx context.Context, pubkey string) ([]*Blob, error)
@@ -156,6 +156,10 @@ type BlobStorage interface {
 	// the reference, so the caller credits usage exactly once; otherwise it
 	// returns ErrReferenceNotFound (or a database error) and nothing is owed.
 	DeleteReference(ctx context.Context, pubkey string, sha256 string) (bool, error)
+
+	// CarryOutHeldDeletions finishes deletes that were held back by a csam
+	// report, once no such report is open.
+	CarryOutHeldDeletions(ctx context.Context) (int, error)
 
 	// ListReferenceOwners returns every pubkey holding a reference to a blob.
 	ListReferenceOwners(ctx context.Context, sha256 string) ([]string, error)

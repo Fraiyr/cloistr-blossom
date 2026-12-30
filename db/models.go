@@ -34,12 +34,15 @@ type Blob struct {
 	OriginalSize    sql.NullInt64
 	RefCount        int32
 	ExpiresAt       sql.NullInt64
+	ShownCreated    sql.NullInt64
+	ShownType       sql.NullString
 }
 
 type BlobReference struct {
-	Pubkey  string
-	Hash    string
-	Created int64
+	Pubkey    string
+	Hash      string
+	Created   int64
+	DeletedAt sql.NullInt64
 }
 
 type Blocklist struct {
@@ -170,6 +173,10 @@ type Report struct {
 	ReviewedBy     sql.NullString
 	CreatedAt      int64
 	ReviewedAt     sql.NullInt64
+	UploaderPubkey sql.NullString
+	UploadedAt     sql.NullInt64
+	BlobSize       sql.NullInt64
+	BlobType       sql.NullString
 }
 
 type TransparencyStat struct {

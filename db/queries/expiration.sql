@@ -13,25 +13,41 @@ SELECT hash, pubkey, type, size, created
 FROM blobs
 WHERE expires_at IS NOT NULL
   AND expires_at <= $1
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
+  )
+  -- not one every owner has already deleted, waiting for a report
+  AND (NOT EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash)
+    OR EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash AND br.deleted_at IS NULL))
 LIMIT $2;
 
 -- name: GetBlobOwners :many
 -- All pubkeys that reference a given blob (deduplication-aware ownership).
 SELECT pubkey
 FROM blob_references
-WHERE hash = $1;
+WHERE hash = $1 AND deleted_at IS NULL;
 
 -- name: DeleteExpiredBlobs :many
 DELETE FROM blobs
 WHERE expires_at IS NOT NULL
   AND expires_at <= $1
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
+  )
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = blobs.hash AND r.reason = 'csam' AND r.status = 'pending')
 RETURNING hash;
 
 -- name: CountExpiredBlobs :one
 SELECT COUNT(*) as count
 FROM blobs
 WHERE expires_at IS NOT NULL
-  AND expires_at <= $1;
+  AND expires_at <= $1
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
+  )
+  -- not one every owner has already deleted, waiting for a report
+  AND (NOT EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash)
+    OR EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash AND br.deleted_at IS NULL));
 
 -- name: GetExpirationPolicies :many
 SELECT *

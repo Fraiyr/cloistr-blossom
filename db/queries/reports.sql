@@ -35,10 +35,24 @@ FROM reports
 WHERE blob_hash = $1
 ORDER BY created_at DESC;
 
--- name: UpdateReportStatus :exec
+-- name: UpdateReportStatus :execrows
+-- 'preserved' has no way out through the app.
 UPDATE reports
 SET status = $1, action_taken = $2, reviewed_by = $3, reviewed_at = $4
-WHERE id = $5;
+WHERE id = $5 AND status <> 'preserved';
+
+-- name: MarkReportCSAM :execrows
+UPDATE reports
+SET reason = 'csam'
+WHERE id = $1 AND status = 'pending';
+
+-- name: HasCSAMReport :one
+-- True while any report that was not dismissed puts the file in this category,
+-- so acting on a sibling report about the same file cannot delete it.
+SELECT EXISTS(
+    SELECT 1 FROM reports
+    WHERE lower(blob_hash) = $1 AND reason = 'csam' AND status <> 'dismissed'
+) as has_report;
 
 -- name: GetPendingReportCount :one
 SELECT COUNT(*) as count
@@ -53,8 +67,33 @@ WHERE blob_hash = $1;
 -- name: GetReportStats :one
 SELECT
     COUNT(*) as total_reports,
-    COUNT(*) FILTER (WHERE status = 'actioned') as reports_actioned,
+    COUNT(*) FILTER (WHERE status IN ('actioned', 'preserved')) as reports_actioned,
     COUNT(*) FILTER (WHERE status = 'dismissed') as reports_dismissed,
     COUNT(*) FILTER (WHERE action_taken = 'removed') as blobs_removed,
     COUNT(*) FILTER (WHERE action_taken = 'user_banned') as users_banned
 FROM reports;
+
+-- name: HasPendingCSAMReport :one
+-- While true, deletes of the file are held back.
+SELECT EXISTS(
+    SELECT 1 FROM reports r WHERE lower(r.blob_hash) = $1 AND r.reason = 'csam' AND r.status = 'pending'
+) as pending;
+
+-- name: SnapshotReportedBlob :exec
+-- Copies who uploaded the file, when, its size and type into the report.
+UPDATE reports
+SET uploader_pubkey = (SELECT b.pubkey FROM blobs b WHERE b.hash = lower(reports.blob_hash)),
+    uploaded_at = (SELECT b.created FROM blobs b WHERE b.hash = lower(reports.blob_hash)),
+    blob_size = (SELECT b.size FROM blobs b WHERE b.hash = lower(reports.blob_hash)),
+    blob_type = (SELECT b.type FROM blobs b WHERE b.hash = lower(reports.blob_hash))
+WHERE reports.id = $1 AND reports.uploader_pubkey IS NULL;
+
+-- name: ListCSAMAlerts :many
+-- Reports somebody must know about: open ones, and those preserved since $1.
+SELECT id, status, reviewed_at,
+       EXISTS(SELECT 1 FROM blobs b WHERE b.hash = lower(reports.blob_hash)) AS has_file
+FROM reports
+WHERE (reason = 'csam' AND status = 'pending')
+   OR (status = 'preserved' AND reviewed_at > $1)
+ORDER BY id
+LIMIT 1000;

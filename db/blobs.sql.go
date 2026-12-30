@@ -24,27 +24,38 @@ func (q *Queries) DecrementBlobRefCount(ctx context.Context, hash string) (int32
 	return ref_count, err
 }
 
-const deleteBlobFromHash = `-- name: DeleteBlobFromHash :exec
+const deleteBlobFromHash = `-- name: DeleteBlobFromHash :execrows
 DELETE
 FROM blobs
-WHERE hash = $1
+WHERE blobs.hash = $1
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
+  )
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = blobs.hash AND r.reason = 'csam' AND r.status = 'pending')
 `
 
-func (q *Queries) DeleteBlobFromHash(ctx context.Context, hash string) error {
-	_, err := q.db.ExecContext(ctx, deleteBlobFromHash, hash)
-	return err
+// Never removes a preserved file (evidence) or one with an open csam report.
+// 0 rows means the caller must not touch the stored object either.
+func (q *Queries) DeleteBlobFromHash(ctx context.Context, hash string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteBlobFromHash, hash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const getBlobFromHash = `-- name: GetBlobFromHash :one
-SELECT pubkey, hash, type, size, blob, created, encryption_mode, encrypted_dek, encryption_nonce, original_size, ref_count, expires_at
+SELECT pubkey, hash, type, size, blob, created, encryption_mode, encrypted_dek, encryption_nonce, original_size, ref_count, expires_at, shown_created, shown_type
 FROM blobs
 WHERE blobs.hash = $1
-  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash)
+  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash AND br.deleted_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash)
 LIMIT 1
 `
 
 // A file without an owner is absent to every reader: nobody could list it or
-// take it down. Checked in the same statement, so no caller can skip it.
+// take it down. So is a hash on the removed list, even while its row is kept as
+// evidence. Checked in the same statement, so no caller can skip it.
 func (q *Queries) GetBlobFromHash(ctx context.Context, hash string) (Blob, error) {
 	row := q.db.QueryRowContext(ctx, getBlobFromHash, hash)
 	var i Blob
@@ -61,16 +72,19 @@ func (q *Queries) GetBlobFromHash(ctx context.Context, hash string) (Blob, error
 		&i.OriginalSize,
 		&i.RefCount,
 		&i.ExpiresAt,
+		&i.ShownCreated,
+		&i.ShownType,
 	)
 	return i, err
 }
 
 const getBlobMetaFromHash = `-- name: GetBlobMetaFromHash :one
 SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
-       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
+       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at, b.shown_created, b.shown_type
 FROM blobs b
 WHERE b.hash = $1
-  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = b.hash)
+  AND EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = b.hash AND br.deleted_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash)
 LIMIT 1
 `
 
@@ -86,10 +100,13 @@ type GetBlobMetaFromHashRow struct {
 	OriginalSize    sql.NullInt64
 	RefCount        int32
 	ExpiresAt       sql.NullInt64
+	ShownCreated    sql.NullInt64
+	ShownType       sql.NullString
 }
 
 // Everything but the content. Lookups that need only the record (exists,
-// descriptor) must not read the bytes. Hides ownerless files, as above.
+// descriptor) must not read the bytes. Hides ownerless and removed
+// files, as above.
 func (q *Queries) GetBlobMetaFromHash(ctx context.Context, hash string) (GetBlobMetaFromHashRow, error) {
 	row := q.db.QueryRowContext(ctx, getBlobMetaFromHash, hash)
 	var i GetBlobMetaFromHashRow
@@ -105,6 +122,8 @@ func (q *Queries) GetBlobMetaFromHash(ctx context.Context, hash string) (GetBlob
 		&i.OriginalSize,
 		&i.RefCount,
 		&i.ExpiresAt,
+		&i.ShownCreated,
+		&i.ShownType,
 	)
 	return i, err
 }
@@ -124,10 +143,11 @@ func (q *Queries) GetBlobRefCount(ctx context.Context, hash string) (int32, erro
 
 const getBlobsFromPubkey = `-- name: GetBlobsFromPubkey :many
 SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
-       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
+       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at, b.shown_created, b.shown_type
 FROM blobs b
 INNER JOIN blob_references br ON b.hash = br.hash
-WHERE br.pubkey = $1
+WHERE br.pubkey = $1 AND br.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = b.hash)
 `
 
 type GetBlobsFromPubkeyRow struct {
@@ -142,10 +162,14 @@ type GetBlobsFromPubkeyRow struct {
 	OriginalSize    sql.NullInt64
 	RefCount        int32
 	ExpiresAt       sql.NullInt64
+	ShownCreated    sql.NullInt64
+	ShownType       sql.NullString
 }
 
 // Get all blobs owned by a user via the blob_references table. Metadata
-// only: listing must not read every file's content.
+// only: listing must not read every file's content. Files on the removed list
+// are hidden: a preserved file keeps its row and references but is shown to
+// nobody, its owner included.
 func (q *Queries) GetBlobsFromPubkey(ctx context.Context, pubkey string) ([]GetBlobsFromPubkeyRow, error) {
 	rows, err := q.db.QueryContext(ctx, getBlobsFromPubkey, pubkey)
 	if err != nil {
@@ -167,6 +191,8 @@ func (q *Queries) GetBlobsFromPubkey(ctx context.Context, pubkey string) ([]GetB
 			&i.OriginalSize,
 			&i.RefCount,
 			&i.ExpiresAt,
+			&i.ShownCreated,
+			&i.ShownType,
 		); err != nil {
 			return nil, err
 		}
@@ -182,7 +208,7 @@ func (q *Queries) GetBlobsFromPubkey(ctx context.Context, pubkey string) ([]GetB
 }
 
 const getBlobsFromPubkeyLegacy = `-- name: GetBlobsFromPubkeyLegacy :many
-SELECT pubkey, hash, type, size, blob, created, encryption_mode, encrypted_dek, encryption_nonce, original_size, ref_count, expires_at
+SELECT pubkey, hash, type, size, blob, created, encryption_mode, encrypted_dek, encryption_nonce, original_size, ref_count, expires_at, shown_created, shown_type
 FROM blobs
 WHERE pubkey = $1
 `
@@ -210,6 +236,8 @@ func (q *Queries) GetBlobsFromPubkeyLegacy(ctx context.Context, pubkey string) (
 			&i.OriginalSize,
 			&i.RefCount,
 			&i.ExpiresAt,
+			&i.ShownCreated,
+			&i.ShownType,
 		); err != nil {
 			return nil, err
 		}
@@ -226,7 +254,7 @@ func (q *Queries) GetBlobsFromPubkeyLegacy(ctx context.Context, pubkey string) (
 
 const getStoredBlobMeta = `-- name: GetStoredBlobMeta :one
 SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
-       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at
+       b.encryption_nonce, b.original_size, b.ref_count, b.expires_at, b.shown_created, b.shown_type
 FROM blobs b
 WHERE b.hash = $1
 LIMIT 1
@@ -244,6 +272,8 @@ type GetStoredBlobMetaRow struct {
 	OriginalSize    sql.NullInt64
 	RefCount        int32
 	ExpiresAt       sql.NullInt64
+	ShownCreated    sql.NullInt64
+	ShownType       sql.NullString
 }
 
 // The record whether or not it is served. Only for code that acts on what is
@@ -264,6 +294,8 @@ func (q *Queries) GetStoredBlobMeta(ctx context.Context, hash string) (GetStored
 		&i.OriginalSize,
 		&i.RefCount,
 		&i.ExpiresAt,
+		&i.ShownCreated,
+		&i.ShownType,
 	)
 	return i, err
 }
@@ -347,4 +379,25 @@ func (q *Queries) LockBlobRow(ctx context.Context, hash string) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const startBlobAnew = `-- name: StartBlobAnew :exec
+UPDATE blobs
+SET shown_created = $2, shown_type = $3, expires_at = NULL
+WHERE blobs.hash = $1
+  AND NOT EXISTS (SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash AND br.deleted_at IS NULL)
+`
+
+type StartBlobAnewParams struct {
+	Hash         string
+	ShownCreated sql.NullInt64
+	ShownType    sql.NullString
+}
+
+// An upload of a file every owner had deleted: to everyone it is a new file,
+// with its own date and type and without the old expiry. Changes nothing
+// while somebody still owns it.
+func (q *Queries) StartBlobAnew(ctx context.Context, arg StartBlobAnewParams) error {
+	_, err := q.db.ExecContext(ctx, startBlobAnew, arg.Hash, arg.ShownCreated, arg.ShownType)
+	return err
 }

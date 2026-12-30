@@ -18,6 +18,7 @@ ON CONFLICT (hash) DO UPDATE SET
     removed_by = excluded.removed_by,
     report_id = excluded.report_id,
     created_at = excluded.created_at
+WHERE removed_blobs.reason <> 'csam'
 `
 
 type AddRemovedBlobParams struct {
@@ -28,6 +29,8 @@ type AddRemovedBlobParams struct {
 	CreatedAt int64
 }
 
+// reason 'csam' means preserved, and it is final: no later removal for
+// another reason may turn evidence back into something deletable.
 func (q *Queries) AddRemovedBlob(ctx context.Context, arg AddRemovedBlobParams) error {
 	_, err := q.db.ExecContext(ctx, addRemovedBlob,
 		arg.Hash,
@@ -41,7 +44,7 @@ func (q *Queries) AddRemovedBlob(ctx context.Context, arg AddRemovedBlobParams) 
 
 const deleteRemovedBlob = `-- name: DeleteRemovedBlob :exec
 DELETE FROM removed_blobs
-WHERE hash = $1
+WHERE hash = $1 AND reason <> 'csam'
 `
 
 func (q *Queries) DeleteRemovedBlob(ctx context.Context, hash string) error {
@@ -78,6 +81,38 @@ func (q *Queries) GetRemovedBlobCount(ctx context.Context) (int64, error) {
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const hideReportedBlob = `-- name: HideReportedBlob :exec
+INSERT INTO removed_blobs (hash, reason, removed_by, report_id, created_at)
+VALUES ($1, 'csam-pending', 'report', $2, $3)
+ON CONFLICT (hash) DO NOTHING
+`
+
+type HideReportedBlobParams struct {
+	Hash      string
+	ReportID  sql.NullInt32
+	CreatedAt int64
+}
+
+// With hide_reported_csam on: hides a file while its report is open. Never
+// replaces a real removal.
+func (q *Queries) HideReportedBlob(ctx context.Context, arg HideReportedBlobParams) error {
+	_, err := q.db.ExecContext(ctx, hideReportedBlob, arg.Hash, arg.ReportID, arg.CreatedAt)
+	return err
+}
+
+const isHashPreserved = `-- name: IsHashPreserved :one
+SELECT EXISTS(
+    SELECT 1 FROM removed_blobs WHERE hash = $1 AND reason = 'csam'
+) as preserved
+`
+
+func (q *Queries) IsHashPreserved(ctx context.Context, hash string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, isHashPreserved, hash)
+	var preserved bool
+	err := row.Scan(&preserved)
+	return preserved, err
 }
 
 const isHashRemoved = `-- name: IsHashRemoved :one
@@ -132,4 +167,16 @@ func (q *Queries) ListRemovedBlobs(ctx context.Context, arg ListRemovedBlobsPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const releaseReportedBlob = `-- name: ReleaseReportedBlob :exec
+DELETE FROM removed_blobs
+WHERE removed_blobs.hash = $1 AND removed_blobs.reason = 'csam-pending'
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = removed_blobs.hash AND r.reason = 'csam' AND r.status = 'pending')
+`
+
+// Ends that once no such report is open.
+func (q *Queries) ReleaseReportedBlob(ctx context.Context, hash string) error {
+	_, err := q.db.ExecContext(ctx, releaseReportedBlob, hash)
+	return err
 }

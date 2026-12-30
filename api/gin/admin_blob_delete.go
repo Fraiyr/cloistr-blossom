@@ -33,6 +33,10 @@ func adminDeleteBlob(services core.Services) gin.HandlerFunc {
 			clerrors.NotFound(clerrors.CodeResourceNotFound, "blob not found").Abort(ctx)
 			return
 		}
+		if errors.Is(err, core.ErrBlobPreserved) {
+			clerrors.Conflict(clerrors.CodeResourceConflict, core.ErrBlobPreserved.Error()).Abort(ctx)
+			return
+		}
 		if err != nil {
 			clerrors.InternalError(clerrors.CodeInternalError, "failed to delete blob").Abort(ctx)
 			return
