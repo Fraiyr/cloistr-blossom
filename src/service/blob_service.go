@@ -433,20 +433,6 @@ func (r *blobService) descriptorFromMeta(meta db.GetBlobMetaFromHashRow) *core.B
 	return blob
 }
 
-// objectMissing sorts out a file the object store does not have although its
-// record was just read. If the record is gone as well by now, the file was
-// deleted meanwhile and is not found. If not, our storage is wrong (another
-// bucket, one restored to an earlier day, a lost object), and that must never
-// look like a deleted file: a client would tell its user that it is gone.
-func (r *blobService) objectMissing(ctx context.Context, sha256 string) error {
-	if _, err := r.queries.GetBlobMetaFromHash(ctx, sha256); err != nil {
-		return lookupError(sha256, err)
-	}
-	metrics.ObjectsMissing.Inc()
-	r.log.Error("file is on record but missing from object storage", zap.String("hash", sha256))
-	return fmt.Errorf("blob %s: on record but missing from object storage: %w", sha256, core.ErrBlobUnavailable)
-}
-
 func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blob, error) {
 	dbBlob, err := r.queries.GetBlobFromHash(ctx, sha256)
 	if err != nil {
@@ -462,7 +448,8 @@ func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blo
 	if r.storage != nil && len(dbBlob.Blob) == 0 && dbBlob.Size > 0 {
 		reader, err := r.storage.Get(ctx, sha256)
 		if errors.Is(err, storage.ErrBlobNotFound) {
-			return nil, r.objectMissing(ctx, sha256)
+			_, recordErr := r.GetDescriptor(ctx, sha256)
+			return nil, objectMissing(r.log, sha256, recordErr)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("blob %s: %w: %w", sha256, core.ErrBlobUnavailable, err)

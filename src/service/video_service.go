@@ -352,7 +352,7 @@ func (s *videoService) runTranscode(ctx context.Context, job *core.TranscodeJob)
 	s.updateJobStatus(job, core.TranscodeStatusProcessing, 0, "")
 
 	// Get original video from storage
-	reader, err := openRawObject(ctx, s.blobs, s.storage, job.BlobHash)
+	reader, err := openRawObject(ctx, s.blobs, s.storage, s.log, job.BlobHash)
 	if err != nil {
 		s.updateJobStatus(job, core.TranscodeStatusFailed, 0, fmt.Sprintf("get blob: %v", err))
 		return

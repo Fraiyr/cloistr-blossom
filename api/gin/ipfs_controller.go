@@ -53,6 +53,9 @@ func pinBlob(
 				clerrors.ServiceUnavailable(clerrors.CodeServiceUnavailable, "IPFS pinning is not configured", 0).Abort(ctx)
 				return
 			}
+			if abortOnLookupFailure(ctx, err) {
+				return
+			}
 			clerrors.InternalError(clerrors.CodeInternalError, fmt.Sprintf("failed to pin blob: %s", err.Error())).Abort(ctx)
 			return
 		}

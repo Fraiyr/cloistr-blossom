@@ -173,7 +173,7 @@ func TestTorrentPieces_RefuseServerEncryptedAtTheRead(t *testing.T) {
 func TestOpenRawObject_RefusesServerEncrypted(t *testing.T) {
 	const hash = "0000000000000000000000000000000000000000000000000000000000000e07"
 	blobs, store := serverEncryptedFixture(t, hash, []byte("encrypted at rest"))
-	_, err := openRawObject(context.Background(), blobs, store, hash)
+	_, err := openRawObject(context.Background(), blobs, store, zap.NewNop(), hash)
 	require.ErrorIs(t, err, core.ErrBlobServerEncrypted)
 }
 
