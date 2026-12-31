@@ -221,8 +221,21 @@ func TestMirrorCapsFetchesPerHost(t *testing.T) {
 
 func TestMirrorDefaultsFitProfilePictures(t *testing.T) {
 	d := core.DefaultMediaMirrorConfig()
-	if d.MaxObjectBytes != 5<<20 || d.MaxPixels != 25_000_000 || d.ResizeTo != 256 || d.MaxFetchesPerMinute != 300 || d.MaxFetchesPerHostPerMinute <= 0 || d.ResizeWorkers != 1 {
+	if d.MaxObjectBytes != 5<<20 || d.MaxPixels != 12_000_000 || d.ResizeTo != 256 || d.MaxFetchesPerMinute != 300 || d.MaxFetchesPerHostPerMinute <= 0 || d.ResizeWorkers != 1 {
 		t.Fatalf("defaults %+v", d)
 	}
 	_ = png.Encode
+}
+
+// A JPEG that repeats its scans keeps the processor busy for each one.
+func TestMirrorRefusesAJPEGWithTooManyScans(t *testing.T) {
+	jpg := jpegOfSize(t, 64, 64)
+	bomb := append([]byte{}, jpg[:len(jpg)-2]...)
+	for i := 0; i < 40; i++ {
+		bomb = append(bomb, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00)
+	}
+	bomb = append(bomb, 0xFF, 0xD9)
+	svc, _ := newMirrorHarness(t, nil)
+	_, err := svc.get(t, serveBytes(t, bomb))
+	assertMirrorError(t, err, core.MirrorStatusRefused, core.MirrorReasonTooManyPixels)
 }

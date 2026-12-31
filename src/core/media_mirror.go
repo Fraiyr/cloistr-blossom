@@ -258,7 +258,7 @@ func DefaultMediaMirrorConfig() MediaMirrorConfig {
 		// to ResizeTo before anything is stored, so these bound the work of
 		// one fetch and one decode, not what is kept.
 		MaxObjectBytes: 5 << 20,    // 5 MiB
-		MaxPixels:      25_000_000, // 25 Mpx decoded
+		MaxPixels:      12_000_000, // 12 Mpx decoded, as for every other decode
 		MaxDimension:   16384,      // long-thin pictures; MaxPixels bounds the memory
 		AllowedMimeTypes: []string{
 			"image/png",

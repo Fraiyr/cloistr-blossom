@@ -38,6 +38,10 @@ func (s *mediaMirrorService) shrink(ctx context.Context, data []byte, mime strin
 	if err != nil {
 		return nil, "", core.NewMirrorError(core.MirrorStatusRefused, core.MirrorReasonNotAnImage, err.Error())
 	}
+	if mime == "image/jpeg" && jpegScanCount(data) > maxMirrorJPEGScans {
+		// Each scan is decoded again in full; hundreds keep the processor busy.
+		return nil, "", core.NewMirrorError(core.MirrorStatusRefused, core.MirrorReasonTooManyPixels, "too many jpeg scans")
+	}
 	fits := cfg.Width <= s.config.ResizeTo && cfg.Height <= s.config.ResizeTo
 	animated := isAnimated(data, mime)
 	if animated && fits && len(data) <= passThroughBytes {
@@ -145,4 +149,22 @@ func gifFrames(data []byte) int {
 		}
 	}
 	return frames
+}
+
+// maxMirrorJPEGScans: an ordinary progressive JPEG has about 10 scans.
+const maxMirrorJPEGScans = 30
+
+// jpegScanCount counts start-of-scan markers (FF DA). In entropy-coded data a
+// 0xFF byte is always followed by 0x00 or a restart marker, so FF DA appears
+// only as a real marker.
+func jpegScanCount(data []byte) int {
+	n := 0
+	for i := 0; i+1 < len(data); i++ {
+		if data[i] == 0xFF && data[i+1] == 0xDA {
+			if n++; n > maxMirrorJPEGScans {
+				return n
+			}
+		}
+	}
+	return n
 }

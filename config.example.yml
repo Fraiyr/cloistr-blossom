@@ -389,7 +389,7 @@ quota:
 #   # Decompression-bomb guards. A few hundred bytes of PNG can declare
 #   # 60000x60000 and cost ~14GB to decode, so dimensions are read from the
 #   # image header and checked before anything is decoded.
-#   max_pixels: 25000000        # 25 Mpx decoded
+#   max_pixels: 12000000        # 12 Mpx decoded
 #   max_dimension: 16384        # long-thin pictures; max_pixels bounds memory
 #
 #   # Every still picture is scaled down to fit resize_to pixels a side and
@@ -400,7 +400,7 @@ quota:
 #   # removed list before anything is made from them.
 #   resize_to: 256
 #   # Pictures decoded at once. Each can cost up to max_pixels of memory
-#   # (about 100-200 MB at 25 Mpx); others wait 5 s, then answer busy.
+#   # (about 100 MB at 12 Mpx); others wait 5 s, then answer busy.
 #   resize_workers: 1
 #
 #   # Types that may be mirrored, matched against the type detected from the

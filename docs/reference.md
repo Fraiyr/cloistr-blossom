@@ -128,7 +128,7 @@ Not the remote bytes as they are. Every still picture is scaled down to fit
 metadata. A small animated image (at most 1 MiB) that already fits is served
 unchanged so that animated emoji keep moving; a larger animated GIF is served
 as its first frame, and a larger animated WebP is refused. Inputs may be up to
-5 MiB and 25 megapixels. A file on the removed list is refused on its original
+5 MiB and 12 megapixels; a JPEG with more than 30 scans is refused. A file on the removed list is refused on its original
 bytes, so no shrunk copy of it can be made.
 
 #### Failure responses
