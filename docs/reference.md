@@ -98,12 +98,22 @@ Authorization: Nostr <base64 kind-24242 event, t=mirror>
 
 200 OK
 {
-  "signed":   [{"source": "https://host.example/blobcatpeek.png",
-                "url": "/media/mirror?u=<base64url>&s=<sig>",
-                "expires_at": 0}],
+  "signed":   [{"source": "https://Host.example:443/blobcatpeek.png",
+                "canonical": "https://host.example/blobcatpeek.png",
+                "url": "/media/mirror?u=<base64url>&s=<sig>"}],
   "rejected": [{"source": "file:///etc/passwd", "reason": "invalid_url"}]
 }
 ```
+
+`source` is always the URL exactly as you sent it, in `signed` and in
+`rejected`, so look answers up by your own input. `canonical` is the normalised
+form the signature covers (lower-case scheme and host, default port dropped,
+`/` for an empty path); inputs that share it share one link and one cache
+entry. Every distinct input gets its own entry; only exact repeats collapse.
+
+`expires_at` is left out when links do not expire (the default,
+`signature_ttl: 0`). Treat a missing or `0` value as "never expires", not as
+"already expired", or you will re-sign on every render.
 
 Then render `<img src="https://blossom.cloistr.xyz{url}">`.
 

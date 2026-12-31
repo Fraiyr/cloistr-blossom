@@ -102,8 +102,8 @@ func (s *mediaMirrorService) get(t *testing.T, rawURL string) (*core.MirroredMed
 	if len(signed) != 1 {
 		t.Fatalf("SignURLs returned %d signed, %d rejected for %q", len(signed), len(rejected), rawURL)
 	}
-	exp, sig := s.signer.Sign(signed[0].Source)
-	return s.VerifyAndGet(context.Background(), urlsign.EncodeURL(signed[0].Source), exp, sig)
+	exp, sig := s.signer.Sign(signed[0].Canonical)
+	return s.VerifyAndGet(context.Background(), urlsign.EncodeURL(signed[0].Canonical), exp, sig)
 }
 
 func TestMirrorFetchesAndCaches(t *testing.T) {
@@ -457,17 +457,42 @@ func TestMirrorSignURLsRejectsBadInputsIndividually(t *testing.T) {
 	}
 }
 
-func TestMirrorSignURLsDeduplicatesCanonicalDuplicates(t *testing.T) {
+// A client looks each answer up by the URL it sent. Echoing the canonical
+// form as source broke that for any input not already canonical, so the
+// icon never rendered and the client re-signed on every render.
+func TestMirrorSignURLsAnswersEachInputByItsOwnURL(t *testing.T) {
 	svc, _ := newMirrorHarness(t, nil)
-	signed, _, err := svc.SignURLs(context.Background(), []string{
+	inputs := []string{
 		"https://example.com/a.png",
 		"HTTPS://Example.com:443/a.png",
-	})
+		"https://example.com",
+		"https://example.com/a.png", // exact repeat: collapsed
+	}
+	signed, rejected, err := svc.SignURLs(context.Background(), inputs)
 	if err != nil {
 		t.Fatalf("SignURLs: %v", err)
 	}
-	if len(signed) != 1 {
-		t.Errorf("signed %d urls, want 1 — these canonicalize to the same URL", len(signed))
+	if len(rejected) != 0 {
+		t.Fatalf("rejected %v, want none", rejected)
+	}
+	if len(signed) != 3 {
+		t.Fatalf("signed %d urls, want 3 (one per distinct input)", len(signed))
+	}
+	for i, want := range inputs[:3] {
+		if signed[i].Source != want {
+			t.Errorf("signed[%d].Source = %q, want the caller's input %q", i, signed[i].Source, want)
+		}
+	}
+	// Inputs that differ only in case and default port share one signed
+	// link, so they still share one cache entry.
+	if signed[0].URL != signed[1].URL || signed[0].Canonical != signed[1].Canonical {
+		t.Errorf("case/port variants got different links: %q vs %q", signed[0].URL, signed[1].URL)
+	}
+	if signed[0].Canonical != "https://example.com/a.png" {
+		t.Errorf("canonical = %q", signed[0].Canonical)
+	}
+	if signed[2].Canonical != "https://example.com/" {
+		t.Errorf("bare origin canonical = %q, want trailing slash", signed[2].Canonical)
 	}
 }
 

@@ -205,17 +205,19 @@ func (s *mediaMirrorService) SignURLs(
 			})
 			continue
 		}
-		// Distinct inputs can canonicalize to one URL (differing case, an
-		// explicit default port). Emitting it twice would make the caller
-		// render the same image twice.
-		if _, dup := seen[canonical]; dup {
+		// Every distinct input gets its own answer, keyed by the input itself:
+		// clients look results up by the URL they sent. Inputs that differ
+		// only in case or default port canonicalize to one URL and receive
+		// the same link; only exact repeats of an input are collapsed.
+		if _, dup := seen[raw]; dup {
 			continue
 		}
-		seen[canonical] = struct{}{}
+		seen[raw] = struct{}{}
 
 		expiresAt, sig := s.signer.Sign(canonical)
 		signed = append(signed, core.SignedMirrorURL{
-			Source:    canonical,
+			Source:    raw,
+			Canonical: canonical,
 			URL:       MirrorPath(canonical, expiresAt, sig),
 			ExpiresAt: expiresAt,
 		})

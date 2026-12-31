@@ -101,8 +101,15 @@ type MirroredMedia struct {
 
 // SignedMirrorURL is one entry of a signing response.
 type SignedMirrorURL struct {
-	// Source is the canonicalized remote URL that was signed.
+	// Source is the URL exactly as the caller sent it, so a client can look
+	// the answer up by its own input. Echoing a canonical form here instead
+	// silently broke every caller whose URL was not already canonical (an
+	// upper-case host, an explicit :443, a bare origin with no path).
 	Source string `json:"source"`
+	// Canonical is the normalised URL the signature actually covers. Two
+	// inputs that differ only in case or default port share it, and so share
+	// one mirror link and one cache entry.
+	Canonical string `json:"canonical"`
 	// URL is the mirror link to put in an <img src>.
 	URL string `json:"url"`
 	// ExpiresAt is the Unix time the signature stops being valid, or 0 if it
