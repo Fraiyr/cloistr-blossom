@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
 	clerrors "git.aegis-hq.xyz/coldforge/cloistr-common/errors"
@@ -11,6 +12,13 @@ import (
 )
 
 // addSubtitle handles PUT /:hash/subtitles/:lang to add a subtitle track.
+// maxSubtitleBytes is far above any real subtitle file.
+const maxSubtitleBytes = 1 << 20
+
+// languageTag is a language code such as "en" or "pt-BR". It becomes part of
+// the name the subtitle is stored under.
+var languageTag = regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$`)
+
 func addSubtitle(
 	services core.Services,
 ) gin.HandlerFunc {
@@ -23,13 +31,22 @@ func addSubtitle(
 			return
 		}
 
+		if !languageTag.MatchString(lang) {
+			clerrors.BadRequest(clerrors.CodeInvalidInput, "language must be a code such as en or pt-BR").Abort(ctx)
+			return
+		}
+
 		// Read subtitle content
-		content, err := io.ReadAll(ctx.Request.Body)
+		content, err := io.ReadAll(io.LimitReader(ctx.Request.Body, maxSubtitleBytes+1))
 		if err != nil {
 			clerrors.BadRequest(clerrors.CodeInvalidInput, fmt.Sprintf("failed to read body: %s", err.Error())).Abort(ctx)
 			return
 		}
 
+		if len(content) > maxSubtitleBytes {
+			clerrors.New(clerrors.CodeInvalidInput, "subtitle file is larger than 1 MB", http.StatusRequestEntityTooLarge).Abort(ctx)
+			return
+		}
 		if len(content) == 0 {
 			clerrors.BadRequest(clerrors.CodeInvalidInput, "subtitle content is required").Abort(ctx)
 			return

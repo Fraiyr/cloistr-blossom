@@ -150,6 +150,7 @@ type ObjectRemoval struct {
 	Token     int64
 	Attempts  int64
 	LastError sql.NullString
+	Overdue   bool
 }
 
 type PaymentRequest struct {

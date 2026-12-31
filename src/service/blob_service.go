@@ -995,7 +995,7 @@ func (r *blobService) dropReference(ctx context.Context, sha256 string, remove f
 			return false, fmt.Errorf("remove ownerless blob: %w", err)
 		}
 		if last {
-			if err := noteRemoval(ctx, q, sha256); err != nil {
+			if err := noteRemoval(ctx, q, sha256, overdue); err != nil {
 				return false, err
 			}
 		}
@@ -1043,7 +1043,7 @@ func (r *blobService) CarryOutHeldDeletions(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("list held deletions: %w", err)
 	}
-	done := 0
+	done, inARow := 0, 0
 	var failed error
 	for _, h := range held {
 		_, err := r.dropReference(ctx, h.Hash, func(q *db.Queries) (int64, error) {
@@ -1053,10 +1053,15 @@ func (r *blobService) CarryOutHeldDeletions(ctx context.Context) (int, error) {
 			continue // changed since the listing
 		}
 		if err != nil {
-			// The next pass tries this one again; the others go on.
+			// The next pass tries this one again; the others go on, unless the
+			// store refuses everything.
 			failed = errors.Join(failed, err)
+			if inARow++; inARow == maxRefusals {
+				return done, fmt.Errorf("stopped early: %w", failed)
+			}
 			continue
 		}
+		inARow = 0
 		done++
 	}
 	return done, failed

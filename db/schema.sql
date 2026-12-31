@@ -289,5 +289,6 @@ CREATE TABLE IF NOT EXISTS object_removals (
     since      BIGINT NOT NULL,
     token      BIGINT NOT NULL,
     attempts   BIGINT NOT NULL DEFAULT 0,
-    last_error TEXT
+    last_error TEXT,
+    overdue    BOOLEAN NOT NULL DEFAULT FALSE
 );

@@ -169,7 +169,7 @@ func (s *expirationService) cleanupExpiredLocked(ctx context.Context) (int, erro
 		return 0, nil
 	}
 
-	deleted := 0
+	deleted, refused := 0, 0
 	freedByOwner := make(map[string]int64)
 	for _, blob := range expired {
 		// Capture owners BEFORE deletion: the blob_references FK is ON DELETE
@@ -217,7 +217,12 @@ func (s *expirationService) cleanupExpiredLocked(ctx context.Context) (int, erro
 			continue
 		}
 
-		if err := removeObject(ctx, s.rawDB, s.queries, s.storage, blob.Hash, false); err != nil {
+		if refused >= maxRefusals {
+			// The store is down: the bytes are on the list, do not wait for it.
+		} else if err := removeObject(ctx, s.rawDB, s.queries, s.storage, blob.Hash, false); err == nil {
+			refused = 0
+		} else {
+			refused++
 			s.log.Warn("failed to delete expired blob from storage",
 				zap.String("hash", blob.Hash),
 				zap.Error(err))

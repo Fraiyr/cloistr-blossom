@@ -1,0 +1,57 @@
+package gin
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/nbd-wtf/go-nostr"
+	"github.com/stretchr/testify/require"
+)
+
+// Anybody with a key could change the subtitles of anybody's video, start its
+// conversion, or pin it.
+func TestOwnerOnly_EveryRouteThatChangesAFilesExtras(t *testing.T) {
+	e := newPreserveEnv(t)
+	stranger := nostr.GeneratePrivateKey()
+	const vtt = "WEBVTT\n\n00:00.000 --> 00:01.000\nhello\n"
+	guarded := 0
+	for _, rt := range e.paths {
+		if rt[0] == http.MethodGet || rt[0] == http.MethodHead || rt[1] == "/:hash" {
+			continue
+		}
+		guarded++
+		at := func(hash string) string {
+			return strings.NewReplacer(":hash", hash, ":lang", "en").Replace(rt[1])
+		}
+		action := "upload"
+		if rt[0] == http.MethodDelete {
+			action = "delete"
+		}
+		name := rt[0] + " " + rt[1]
+		require.Equal(t, http.StatusForbidden, e.as(stranger, action, rt[0], at(e.hash), []byte(vtt)).Code, "%s by a stranger", name)
+		// A token for this file used on another address.
+		require.Equal(t, http.StatusForbidden, e.as(e.alice, action, rt[0], at(strings.Repeat("ab", 32)), []byte(vtt)).Code, "%s with a token for another file", name)
+		require.NotEqual(t, http.StatusForbidden, e.as(e.alice, action, rt[0], at(e.hash), []byte(vtt)).Code, "%s by an owner", name)
+	}
+	require.Equal(t, 7, guarded)
+}
+
+func TestSubtitles_OwnerOnlyAndLimited(t *testing.T) {
+	e := newPreserveEnv(t)
+	const vtt = "WEBVTT\n\n00:00.000 --> 00:01.000\nhello\n"
+	path := "/" + e.hash + "/subtitles/"
+	require.Equal(t, http.StatusOK, e.as(e.alice, "upload", http.MethodPut, path+"en", []byte(vtt)).Code)
+	stranger := nostr.GeneratePrivateKey()
+	require.Equal(t, http.StatusForbidden, e.as(stranger, "upload", http.MethodPut, path+"en", []byte(vtt+"changed")).Code)
+	require.Equal(t, http.StatusForbidden, e.as(stranger, "delete", http.MethodDelete, path+"en", nil).Code)
+	got := e.call(http.MethodGet, path+"en", nil)
+	require.Equal(t, http.StatusOK, got.Code)
+	require.Contains(t, got.Body.String(), "hello")
+	require.NotContains(t, got.Body.String(), "changed")
+
+	big := vtt + strings.Repeat("x", maxSubtitleBytes)
+	require.Equal(t, http.StatusRequestEntityTooLarge, e.as(e.alice, "upload", http.MethodPut, path+"de", []byte(big)).Code)
+	require.Equal(t, http.StatusBadRequest, e.as(e.alice, "upload", http.MethodPut, path+"not_a_language", []byte(vtt)).Code)
+	require.Equal(t, http.StatusOK, e.as(e.bob, "delete", http.MethodDelete, path+"en", nil).Code, "every owner may")
+}

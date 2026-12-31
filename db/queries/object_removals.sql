@@ -1,8 +1,8 @@
 -- name: NoteObjectRemoval :exec
 -- since stays that of the first try; token is always the newest.
-INSERT INTO object_removals (hash, since, token)
-VALUES ($1, $2, $3)
-ON CONFLICT (hash) DO UPDATE SET token = excluded.token;
+INSERT INTO object_removals (hash, since, token, overdue)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (hash) DO UPDATE SET token = excluded.token, overdue = excluded.overdue;
 
 -- name: GetObjectRemovalToken :one
 SELECT token
@@ -22,11 +22,11 @@ WHERE hash = $1;
 
 -- name: ListObjectRemovals :many
 -- What is due, oldest first. Evidence is left alone.
-SELECT o.hash
+SELECT o.hash, o.overdue
 FROM object_removals o
 WHERE o.since <= $1
   AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = o.hash AND rb.reason = 'csam')
-  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed')
+  AND (o.overdue OR NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed'))
 ORDER BY o.attempts, o.since
 LIMIT $2;
 
@@ -35,7 +35,7 @@ LIMIT $2;
 SELECT COUNT(*) AS pending, CAST(COALESCE(MIN(o.since), 0) AS BIGINT) AS oldest
 FROM object_removals o
 WHERE NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = o.hash AND rb.reason = 'csam')
-  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed');
+  AND (o.overdue OR NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed'));
 
 -- name: ListObjectRemovalHashes :many
 SELECT hash
@@ -44,3 +44,9 @@ FROM object_removals;
 -- name: ListBlobHashes :many
 SELECT hash
 FROM blobs;
+
+-- name: ListFederatedHashes :many
+-- Files copied from other servers. They have an object and no record in blobs.
+SELECT hash
+FROM federated_blobs
+WHERE status IN ('mirrored', 'mirroring');

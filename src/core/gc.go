@@ -56,6 +56,9 @@ type OrphanReport struct {
 	// Unexplained have neither a record nor a place on that list: a server
 	// stopped in the middle of a save, or a delete from before the list.
 	Unexplained ObjectCount `json:"unexplained"`
+	// Federated are copies of files on other servers. They have no record of
+	// their own and are no orphans.
+	Federated int64 `json:"federated"`
 	// Unknown are objects whose name is none of ours.
 	Unknown int64 `json:"unknown"`
 	// Missing are files on record whose object is not there.

@@ -92,7 +92,14 @@ func (s *gcService) Orphans(ctx context.Context) (*core.OrphanReport, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list object removals: %w", err)
 	}
-	onRecord, onList := map[string]bool{}, map[string]bool{}
+	mirrored, err := s.queries.ListFederatedHashes(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list federated files: %w", err)
+	}
+	onRecord, onList, federated := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, h := range mirrored {
+		federated[h] = true
+	}
 	for _, h := range after {
 		onRecord[h] = true
 	}
@@ -104,6 +111,8 @@ func (s *gcService) Orphans(ctx context.Context) (*core.OrphanReport, error) {
 		case onRecord[o.hash]:
 		case onList[o.hash]:
 			countObject(&report.Removals, o.hash, max(o.size, 0))
+		case federated[o.hash]:
+			report.Federated++
 		case o.size < 0:
 			report.Young++
 		default:
@@ -123,6 +132,7 @@ func (s *gcService) Orphans(ctx context.Context) (*core.OrphanReport, error) {
 	}
 	metrics.OrphanObjects.WithLabelValues("removal").Set(float64(report.Removals.Count))
 	metrics.OrphanObjects.WithLabelValues("unexplained").Set(float64(report.Unexplained.Count))
+	metrics.OrphanObjects.WithLabelValues("federated").Set(float64(report.Federated))
 	metrics.OrphanObjects.WithLabelValues("unknown").Set(float64(report.Unknown))
 	metrics.OrphanObjects.WithLabelValues("missing").Set(float64(report.Missing.Count))
 	return report, nil
@@ -150,6 +160,7 @@ func runOrphanReport(ctx context.Context, gc core.GCService) {
 				zap.Int64("waiting_for_removal", r.Removals.Count),
 				zap.Int64("unexplained", r.Unexplained.Count),
 				zap.Int64("unexplained_bytes", r.Unexplained.Bytes),
+				zap.Int64("federated", r.Federated),
 				zap.Int64("unknown", r.Unknown),
 				zap.Int64("missing", r.Missing.Count))
 		}

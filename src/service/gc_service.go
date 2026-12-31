@@ -163,6 +163,7 @@ func (s *gcService) deleteOwnerless(ctx context.Context, limit int) (*core.GCRec
 		Hashes:         make([]string, 0, len(rows)),
 	}
 
+	refused := 0 // in a row; with the store down, leave the rest to the list
 	for _, r := range rows {
 		// Guarded delete: the row is removed only if it is STILL ownerless at
 		// delete time. If a new owner re-uploaded matching content between the
@@ -189,8 +190,11 @@ func (s *gcService) deleteOwnerless(ctx context.Context, limit int) (*core.GCRec
 
 		// The record is gone; remove the object. What fails is on the list of
 		// removals and tried again.
-		if s.storage != nil {
-			if err := removeObject(ctx, s.rawDB, s.queries, s.storage, r.Hash, false); err != nil {
+		if s.storage != nil && refused < maxRefusals {
+			if err := removeObject(ctx, s.rawDB, s.queries, s.storage, r.Hash, false); err == nil {
+				refused = 0
+			} else {
+				refused++
 				s.log.Warn("gc: failed to delete ownerless blob from storage",
 					zap.String("hash", r.Hash),
 					zap.Error(err))
