@@ -288,6 +288,13 @@ var (
 		Help:      "Reads of files that are on record but missing from object storage",
 	})
 
+	// ObjectsRestored counts missing objects put back by a new upload.
+	ObjectsRestored = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "objects_restored_total",
+		Help:      "Missing objects put back because the file was uploaded again",
+	})
+
 	// OrphanedBlobs tracks blobs whose reference bookkeeping has drifted.
 	// kind is one of: "zero_ref" (ref_count <= 0) or "ownerless" (no
 	// blob_references row). Updated whenever a reconcile report runs.

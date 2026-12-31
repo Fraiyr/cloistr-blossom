@@ -121,3 +121,11 @@ ON CONFLICT (original_hash, processed_hash) DO NOTHING;
 SELECT original_hash, processed_hash
 FROM media_derivations
 WHERE original_hash = $1 OR processed_hash = $1;
+
+-- name: GetStoredBlob :one
+-- The whole row, bytes included, whether or not it is served. Only for putting
+-- a missing object back.
+SELECT *
+FROM blobs
+WHERE hash = $1
+LIMIT 1;

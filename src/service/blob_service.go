@@ -212,6 +212,88 @@ const maxConcurrentSaves = 2
 // to try again shortly (503 with Retry-After) instead of hanging.
 const saveSlotWait = 5 * time.Second
 
+// saveSlot waits for a turn to write (see maxConcurrentSaves).
+func (r *blobService) saveSlot(ctx context.Context) (release func(), err error) {
+	wait := time.NewTimer(saveSlotWait)
+	defer wait.Stop()
+	select {
+	case r.saveSlots <- struct{}{}:
+		return func() { <-r.saveSlots }, nil
+	case <-wait.C:
+		return nil, fmt.Errorf("too many saves at once: %w", core.ErrBlobUnavailable)
+	case <-ctx.Done():
+		return nil, fmt.Errorf("waiting to save: %w: %w", core.ErrBlobUnavailable, ctx.Err())
+	}
+}
+
+// restoreObject puts a stored file's object back when object storage does not
+// have it, from the same content just uploaded again. Without this the uploader
+// is told "saved" and still cannot read the file. The object comes back byte
+// for byte, so the record stays as it is.
+func (r *blobService) restoreObject(ctx context.Context, sha256 string, content []byte) error {
+	if r.storage == nil {
+		return nil
+	}
+	exists, err := r.storage.Exists(ctx, sha256)
+	if err != nil {
+		return fmt.Errorf("blob %s: object store: %w: %w", sha256, core.ErrBlobUnavailable, err)
+	}
+	if exists {
+		return nil
+	}
+
+	release, err := r.saveSlot(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback() // never committed: the row is only held, not changed
+	q := r.queries.WithTx(tx)
+	held, err := q.LockBlobRow(ctx, sha256)
+	if err != nil {
+		return fmt.Errorf("lock blob: %w", err)
+	}
+	if held == 0 {
+		return nil // removed meanwhile; the caller stores it anew
+	}
+	row, err := q.GetStoredBlob(ctx, sha256)
+	if err != nil {
+		return lookupError(sha256, err)
+	}
+
+	object := row.Blob
+	if len(object) == 0 && row.Size > 0 {
+		// The content must be the very same: it goes under the same key.
+		if sha256Hex(content) != sha256 {
+			return fmt.Errorf("blob %s: uploaded content does not match: %w", sha256, core.ErrBlobUnavailable)
+		}
+		object = content
+		if row.EncryptionMode == "server" {
+			if !r.IsEncryptionEnabled() {
+				return fmt.Errorf("blob %s: %w: %w", sha256, core.ErrBlobUnavailable, encryption.ErrKeyUnavailable)
+			}
+			if object, err = r.encryptor.EncryptAgain(content, row.EncryptedDek.String, row.EncryptionNonce.String); err != nil {
+				return fmt.Errorf("blob %s: %w: %w", sha256, core.ErrBlobUnavailable, err)
+			}
+		}
+	}
+	if int64(len(object)) != row.Size {
+		return fmt.Errorf("blob %s: restored object would have the wrong size: %w", sha256, core.ErrBlobUnavailable)
+	}
+	if err := r.storage.Put(ctx, sha256, bytes.NewReader(object), int64(len(object))); err != nil {
+		return fmt.Errorf("blob %s: restore object: %w: %w", sha256, core.ErrBlobUnavailable, err)
+	}
+	metrics.ObjectsRestored.Inc()
+	r.log.Warn("missing object restored from a new upload", zap.String("hash", sha256))
+	return nil
+}
+
 // storeOwned writes a new file's record, its owner and its bytes as one step.
 // The record and the owner become visible together, at commit, and only after
 // the bytes are in the object store. A failure at any point, the process dying
@@ -221,16 +303,11 @@ const saveSlotWait = 5 * time.Second
 func (r *blobService) storeOwned(ctx context.Context, blob db.InsertBlobParams) error {
 	// The transaction stays open while the bytes are written, so an object
 	// store that hangs must not hold a database connection for good.
-	wait := time.NewTimer(saveSlotWait)
-	defer wait.Stop()
-	select {
-	case r.saveSlots <- struct{}{}:
-		defer func() { <-r.saveSlots }()
-	case <-wait.C:
-		return fmt.Errorf("too many saves at once: %w", core.ErrBlobUnavailable)
-	case <-ctx.Done():
-		return fmt.Errorf("waiting to save: %w: %w", core.ErrBlobUnavailable, ctx.Err())
+	release, err := r.saveSlot(ctx)
+	if err != nil {
+		return err
 	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -740,7 +817,7 @@ func (r *blobService) SaveWithDedup(
 	// owner removes the blob while we add a reference, or another save stores it
 	// while we do. Either way the other branch is then the right one.
 	for attempt := 0; attempt < 3; attempt++ {
-		existing, added, err := r.referenceExisting(ctx, pubkey, sha256, mimeType, created)
+		existing, added, err := r.referenceExisting(ctx, pubkey, sha256, mimeType, blob, created)
 		if err != nil {
 			return nil, false, err
 		}
@@ -766,7 +843,7 @@ func (r *blobService) SaveWithDedup(
 // referenceExisting makes pubkey an owner of a blob that is already stored,
 // including one an interrupted save left without any owner. It returns nil
 // when the blob is not stored. added is false when pubkey already owned it.
-func (r *blobService) referenceExisting(ctx context.Context, pubkey, sha256, mimeType string, created int64) (existing *core.Blob, added bool, err error) {
+func (r *blobService) referenceExisting(ctx context.Context, pubkey, sha256, mimeType string, content []byte, created int64) (existing *core.Blob, added bool, err error) {
 	meta, err := r.queries.GetStoredBlobMeta(ctx, sha256)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -777,6 +854,11 @@ func (r *blobService) referenceExisting(ctx context.Context, pubkey, sha256, mim
 		return nil, false, lookupError(sha256, err)
 	}
 	existing = r.dbBlobIntoBlobDescriptor(blobFromMeta(db.GetBlobMetaFromHashRow(meta)))
+
+	// Before anybody is told that the file is stored.
+	if err := r.restoreObject(ctx, sha256, content); err != nil {
+		return nil, false, err
+	}
 
 	hasRef, err := r.HasReference(ctx, pubkey, sha256)
 	if err != nil {
