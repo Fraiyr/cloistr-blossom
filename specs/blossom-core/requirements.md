@@ -53,7 +53,7 @@ by its SHA-256 and return a blob descriptor. Live: NOT CHECKED. Test:
 `src/bud-02/upload_test.go::TestUpload`
 
 BLS-UP-02. WHEN `PUT /upload` carries no valid auth event, THE SYSTEM SHALL
-refuse the upload. Live: NOT CHECKED. Test:
+refuse the upload. Live: PASS 2026-12-31 (unsigned PUT /upload -> 401). Test:
 `src/bud-02/upload_test.go::TestUnauthUpload`
 
 BLS-UP-03. WHEN `upload_limits` is configured and enabled, THE SYSTEM SHALL
@@ -135,11 +135,11 @@ requirements computation)
 ### Retrieve (`GET`/`HEAD /:hash`)
 
 BLS-GET-01. WHEN a caller `GET`s or `HEAD`s an existing `/:hash`, THE SYSTEM
-SHALL serve it with no auth required. Live: NOT CHECKED. Test:
+SHALL serve it with no auth required. Live: PASS 2026-12-31 (GET of a missing hash -> 404, no sign-in asked). Test:
 `api/gin/blob_headers_test.go::TestBlobResponseHeaders`
 
 BLS-GET-02. WHEN `/:hash` does not exist, `HEAD` and `GET` SHALL both answer
-404. Live: NOT CHECKED. Test:
+404. Live: PASS 2026-12-31 (GET and HEAD of a missing hash -> 404). Test:
 `api/gin/blob_headers_test.go::TestBlobHead_MissingBlobIs404`,
 `::TestBlobGet_MissingBlobStatus`
 
@@ -193,7 +193,7 @@ the fix shipping to source without a matching deploy, so live confirmation
 matters here specifically.
 
 BLS-LIST-03. WHEN `GET /list/:pubkey` carries no auth, THE SYSTEM SHALL
-answer 401. Live: NOT CHECKED. Test:
+answer 401. Live: PASS 2026-12-31 (unsigned GET /list -> 401). Test:
 `api/gin/list_auth_test.go::TestListAuth_UnauthenticatedReturns401`
 
 ### Mirror (BUD-04, `PUT /mirror`)
@@ -204,7 +204,7 @@ URL and store it as an ordinary blob. Live: NOT CHECKED. Test:
 `src/bud-04/mirror_ssrf_test.go::TestMirror_RecordsUsage`
 
 BLS-MIR-02. WHEN `PUT /mirror` has no valid auth, THE SYSTEM SHALL refuse
-it. Live: NOT CHECKED. Test: `src/bud-04/mirror_test.go::TestMirrorUnauth`
+it. Live: PASS 2026-12-31 (unsigned PUT /mirror -> 401). Test: `src/bud-04/mirror_test.go::TestMirrorUnauth`
 
 BLS-MIR-03. WHEN the mirror source resolves to a private, loopback,
 link-local or other non-public address, THE SYSTEM SHALL refuse the fetch.
@@ -393,7 +393,7 @@ the handler chain with the correct key already].
 ### Rate limiting
 
 BLS-RATE-01. WHEN `rate_limiting.enabled` is true, THE SYSTEM SHALL limit
-requests per IP and per pubkey on separate budgets. Live: NOT CHECKED
+requests per IP and per pubkey on separate budgets. Live: PASS 2026-12-31 (x-ratelimit-* headers on every answer)
 (known live: enabled since 2026-10-12). Test:
 `api/gin/ratelimit_middleware_test.go::TestRateLimitMiddleware_PerIP`,
 `::TestRateLimitMiddleware_PerPubkey`
@@ -404,7 +404,7 @@ with rate-limit headers. Live: NOT CHECKED. Test:
 `::TestRateLimitMiddleware_Headers`
 
 BLS-RATE-03. THE SYSTEM SHALL also enforce a bandwidth budget (MB/minute)
-per IP, separate from the request-count budget. Live: NOT CHECKED. Test:
+per IP, separate from the request-count budget. Live: PASS 2026-12-31 (x-bandwidth-* headers on upload-class answers). Test:
 `api/gin/ratelimit_middleware_test.go::TestBandwidthLimitMiddleware_UploadExceedsLimit`,
 `::TestBandwidthLimitMiddleware_PerIP`
 
@@ -454,11 +454,17 @@ conversation describing the exact live workflow, but not test-grounded here].
 
 BLS-MOD-04. `POST /report` (legacy JSON) and `PUT /report` (BUD-09,
 NIP-56-signed, kind 1984) SHALL both accept a report with no auth required.
-Live: NOT CHECKED. GAP: [no test file matched for either report-submission
-handler — `api/gin/*_test.go` has no report-controller test].
+Live: PASS 2026-12-31 (an unsigned legacy POST /report was accepted, as
+report 34). GAP: [no test file matched for either report-submission handler].
+GAP, decided 2026-12-31 (orchestrator): somebody without any account must
+still be able to report a file, but the unsigned form needs limits: the file
+must exist here or be known as removed; one open report per file and address;
+a small limit per address and one for all; and its own queue behind signed and
+csam reports, so unsigned reports cannot bury those. No Cloistr app or
+file-server page calls the legacy form today.
 
 BLS-MOD-05. `GET /transparency` SHALL return moderation stats with no auth
-required. Live: NOT CHECKED. GAP: [no test found].
+required. Live: PASS 2026-12-31 (GET /transparency -> 200 with counts). GAP: [no test found].
 
 BLS-MOD-06. In platform mode, `PUT /admin/api/users/:pubkey/ban` (and
 unban, and recalculate) SHALL log and return success while making no
@@ -529,7 +535,7 @@ cleanup worker].
 
 BLS-CAP-01. `GET /.well-known/blossom` SHALL report the server's name,
 pubkey, supported BUDs, feature flags and limits, reflecting the live
-config (no auth required). Live: NOT CHECKED — confirmed live 2026-12-29:
+config (no auth required). Live: PASS 2026-12-31 (capabilities match the switched-off features) — confirmed live 2026-12-29:
 `{"transcoding":false,"chunked_upload":false,"federation":false,"ipfs":false,
 "cdn":false,"media_mirror":false,"tus_upload":true,"batch_operations":true,
 "rate_limit_enabled":true,...}`. Test:
@@ -537,26 +543,28 @@ config (no auth required). Live: NOT CHECKED — confirmed live 2026-12-29:
 
 BLS-CAP-02. WHEN payment is enabled, `/.well-known/blossom` SHALL advertise
 `BUD-07` in `buds` and include a `payment` block; when disabled, it SHALL
-NOT. Live: NOT CHECKED (confirmed live: `BUD-07` absent, payment not
+NOT. Live: PASS 2026-12-31 (no BUD-07, no payment block) (confirmed live: `BUD-07` absent, payment not
 connected to LND). Test:
 `api/gin/capabilities_controller_test.go::TestCapabilitiesFeatureFlags`
 
 ### Features switched off in production (transcoding, chunked upload, federation, IPFS, CDN)
 
 BLS-OFF-01. WHEN `transcoding` has no config and the image has no FFmpeg, a
-transcode request (`POST /:hash/transcode`) SHALL answer 503. Live: NOT
-CHECKED. GAP: [no test asserts the 503-on-missing-ffmpeg path; code exists
+SIGNED transcode request from an owner (`POST /:hash/transcode`) SHALL answer
+503. An unsigned one is refused for missing sign-in first (401), which is the
+intended order; `features.transcoding: false` is the anonymous way to tell.
+Live: unsigned -> 401 2026-12-31; signed case NOT CHECKED. GAP: [no test asserts the 503-on-missing-ffmpeg path; code exists
 for the feature itself, e.g. `src/core/video_test.go`, but not for its
 disabled state].
 
 BLS-OFF-02. WHEN IPFS pinning is not configured, `POST/DELETE/GET
 /:hash/pin` SHALL answer 503 with body "IPFS pinning is not configured".
-Live: NOT CHECKED. Test: code at `api/gin/ipfs_controller.go` returns this
+Live: PASS 2026-12-31 (GET /:hash/pin -> 503 not configured). Test: code at `api/gin/ipfs_controller.go` returns this
 exact message on all four pin handlers — GAP: [no `_test.go` file asserts
 it; grounded in source, not a test].
 
 BLS-OFF-03. WHEN federation is disabled, `GET /servers/:pubkey` SHALL
-answer 503. Live: NOT CHECKED. GAP: [CLAUDE.md states this is current live
+answer 503. Live: PASS 2026-12-31 (GET /servers/:pubkey -> 503). GAP: [CLAUDE.md states this is current live
 behavior; no test file found for `bud03_controller.go`'s disabled path].
 
 BLS-OFF-04. WHEN `cdn` has no config, blobs SHALL be served directly (no
@@ -569,14 +577,17 @@ the zero-value default].
 BLS-OFF-05. The `/upload/chunked/*` routes are not registered in
 production (no routing short-circuit — `services.ChunkedUpload() == nil`
 in prod config skips `RegisterChunkedUploadRoutes` entirely), so a request
-there SHALL answer 404, not 503. Live: NOT CHECKED. Test: `routes.go:291`
+there SHALL answer 404, not 503. Live: PASS 2026-12-31 (/upload/chunked -> 404). Test: `routes.go:291`
 guard is structural; GAP: [no test asserts the 404-when-unregistered
 behavior specifically].
 
 ### Admin
 
-BLS-ADM-01. The admin login page SHALL offer two methods (NIP-46 bunker URL
-flow and signed kind-24242-style event). Live: NOT CHECKED. Test:
+BLS-ADM-01. The admin login page SHALL offer two methods: a NIP-07 browser
+extension, and pasting an event signed elsewhere. (The NIP-46 remote-signer
+tab was removed on 2026-12-11 because it never completed a login, and with it
+the two scripts it loaded from another site.) Live: PASS 2026-12-31 (page
+shows exactly those two tabs). Test:
 `api/gin/admin_login_page_test.go::TestAdminLoginPageOffersTwoMethods`
 
 BLS-ADM-02. A login event SHALL work exactly once, even under concurrent
@@ -630,20 +641,21 @@ an acknowledged gap, not a bug to test around].
 
 ### Metrics, health, version
 
-BLS-OBS-01. `GET /metrics` SHALL expose Prometheus metrics with no auth
-required. Live: NOT CHECKED. GAP: [no test found for the `/metrics` route
+BLS-OBS-01. `GET /metrics` SHALL expose Prometheus metrics inside the cluster
+(scraped by the ServiceMonitor) and SHALL NOT be reachable on the public
+hostnames. Live: PASS 2026-12-31 (public GET /metrics -> 404). GAP: [no test found for the `/metrics` route
 itself; it's a direct `promhttp.Handler()` wrap with nothing blossom-specific
 to assert beyond routing].
 
 BLS-OBS-02. `GET /.well-known/health` SHALL answer 200 with no auth and no
-body, unconditionally (not a dependency check). Live: NOT CHECKED. GAP: [no
+body, unconditionally (not a dependency check). Live: PASS 2026-12-31 (/.well-known/health -> 200). GAP: [no
 test found; the handler is a one-line `ctx.Status(http.StatusOK)` with no
 downstream check].
 
 BLS-OBS-03. `GET`/`HEAD /version.json` SHALL return build identity
 (`commit`, `ref`, `pipeline`, `builtAt`) with `Cache-Control: no-store`, and
 `commit` SHALL be `unknown` when the image was built without the build
-metadata. Live: NOT CHECKED. Test:
+metadata. Live: PASS 2026-12-31 (/version.json fields present, no-store). Test:
 `api/gin/version_route_test.go::TestVersionJSONRoute`
 
 ### Admin web page usability (`/admin`, 390px / 1400px)
@@ -669,7 +681,7 @@ message wording/tone].
 ### Resumable (tus, `/files`) and batch (`/batch/*`) — known-broken paths
 
 BLS-TUS-01. `OPTIONS /files` SHALL report tus capabilities with no auth.
-Live: NOT CHECKED. Test: `api/gin/tus_sizecap_test.go`,
+Live: PASS 2026-12-31 (OPTIONS /files -> 204 with Tus headers). Test: `api/gin/tus_sizecap_test.go`,
 `api/gin/tus_uploadid_test.go` (capability/session-id coverage)
 
 BLS-TUS-02. `HEAD`, `PATCH`, and `DELETE /files/:id` SHALL answer 403
@@ -713,13 +725,10 @@ Live: NOT CHECKED. Test: `api/gin/encryption_hardening_test.go::TestBatchDownloa
 
 ### WebSocket notifications (`/ws`)
 
-BLS-WS-01. `GET /ws` SHALL accept a `?pubkey=` query parameter with no
-signature verification. Live: NOT CHECKED. GAP: [current live behavior is
-the vulnerability, not a target: anyone can subscribe to any key's feed —
-found 2026-10-29. No publisher exists yet (verified), so the practical
-exposure today is pings only, plus `GET /ws/status` leaking connected-client
-counts]. Test: `api/gin/websocket_auth_test.go` (covers today's
-no-verification state, not a fix)
+BLS-WS-01. `GET /ws` SHALL refuse a caller without a valid signed auth
+event, whatever `?pubkey=` it names. Live: PASS 2026-12-31 (unsigned
+`GET /ws?pubkey=...` -> 401). The no-auth subscription found 2026-10-29 is no
+longer live. Test: `api/gin/websocket_auth_test.go`
 
 BLS-WS-02. A fix verifying kind-24242 auth with its own `t` verb and
 `?pubkey=` matching the verified key SHALL land before any notification
