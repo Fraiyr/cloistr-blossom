@@ -309,6 +309,22 @@ var (
 		Help:      "How long the oldest unfinished removal has been waiting",
 	})
 
+	// SavesBusy counts uploads turned away because too many were being written.
+	SavesBusy = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "saves_busy_total",
+		Help:      "Uploads answered 503 because too many saves were running",
+	})
+
+	// ReportHoldDue is by when a storage hold must be set for a preserved
+	// report whose file was already gone. The series ends when somebody records
+	// that the hold is set, or when the time is over.
+	ReportHoldDue = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "report_hold_due_timestamp_seconds",
+		Help:      "Unix time by which a storage hold is needed, by report id",
+	}, []string{"report_id"})
+
 	// OrphanObjects is the last comparison of object storage with the database:
 	// removal, unexplained, unknown, or missing (on record without an object).
 	OrphanObjects = promauto.NewGaugeVec(prometheus.GaugeOpts{

@@ -220,6 +220,7 @@ func (r *blobService) saveSlot(ctx context.Context) (release func(), err error) 
 	case r.saveSlots <- struct{}{}:
 		return func() { <-r.saveSlots }, nil
 	case <-wait.C:
+		metrics.SavesBusy.Inc()
 		return nil, fmt.Errorf("too many saves at once: %w", core.ErrBlobUnavailable)
 	case <-ctx.Done():
 		return nil, fmt.Errorf("waiting to save: %w: %w", core.ErrBlobUnavailable, ctx.Err())
@@ -984,7 +985,11 @@ func (r *blobService) dropReference(ctx context.Context, sha256 string, remove f
 		if _, err := q.DecrementBlobRefCount(ctx, sha256); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false, fmt.Errorf("decrement ref count: %w", err)
 		}
-		_, err = q.DeleteOwnerlessBlob(ctx, sha256)
+		if overdue {
+			_, err = q.DeleteOverdueBlob(ctx, sha256)
+		} else {
+			_, err = q.DeleteOwnerlessBlob(ctx, sha256)
+		}
 		last = err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false, fmt.Errorf("remove ownerless blob: %w", err)

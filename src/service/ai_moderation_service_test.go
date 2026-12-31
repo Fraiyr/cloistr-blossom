@@ -203,6 +203,8 @@ func (m *mockModerationService) OwnerDeletions(context.Context, int32) ([]core.O
 	return nil, nil
 }
 
+func (m *mockModerationService) RecordStorageHold(context.Context, int32, string) error { return nil }
+
 func (m *mockModerationService) RefreshReportMetrics(context.Context) error { return nil }
 
 func (m *mockModerationService) MarkReportCSAM(ctx context.Context, id int32) error { return nil }

@@ -299,36 +299,62 @@ func (s *federationService) SubscribeToRelays(ctx context.Context) error {
 }
 
 func (s *federationService) subscribeToRelay(ctx context.Context, relayURL string, filters []nostr.Filter) {
-	relay, err := s.getOrConnectRelay(ctx, relayURL)
-	if err != nil {
-		s.log.Error("failed to connect for subscription",
-			zap.String("relay", relayURL),
-			zap.Error(err))
-		return
-	}
+	s.followRelay(ctx, relayURL, time.Second, func(ctx context.Context) (<-chan *nostr.Event, error) {
+		relay, err := s.getOrConnectRelay(ctx, relayURL)
+		if err != nil {
+			return nil, fmt.Errorf("connect: %w", err)
+		}
+		sub, err := relay.Subscribe(ctx, filters)
+		if err != nil {
+			return nil, fmt.Errorf("subscribe: %w", err)
+		}
+		return sub.Events, nil
+	})
+}
 
-	sub, err := relay.Subscribe(ctx, filters)
-	if err != nil {
-		s.log.Error("failed to subscribe",
-			zap.String("relay", relayURL),
-			zap.Error(err))
-		return
-	}
+const maxRelayRetryWait = 5 * time.Minute
 
-	s.log.Info("subscribed to relay", zap.String("relay", relayURL))
-
+// followRelay handles a relay's events until ctx ends or the service stops.
+// When the relay ends the subscription, or cannot be reached, it waits and
+// subscribes again: wait at first, twice as long after each try that brought
+// no event, at most maxRelayRetryWait.
+func (s *federationService) followRelay(ctx context.Context, relayURL string, wait time.Duration, subscribe func(context.Context) (<-chan *nostr.Event, error)) {
+	first := wait
 	for {
+		// One context per try, so an ended subscription leaves nothing behind.
+		tryCtx, cancel := context.WithCancel(ctx)
+		events, err := subscribe(tryCtx)
+		if err != nil {
+			s.log.Error("relay subscription failed", zap.String("relay", relayURL), zap.Error(err))
+		} else {
+			s.log.Info("subscribed to relay", zap.String("relay", relayURL))
+			for open := true; open; {
+				select {
+				case <-ctx.Done():
+					cancel()
+					return
+				case <-s.stopCh:
+					cancel()
+					return
+				case event, ok := <-events:
+					// A closed channel gives nil at once, for ever.
+					if open = ok; ok && event != nil {
+						wait = first
+						s.handleIncomingEvent(tryCtx, event)
+					}
+				}
+			}
+			s.log.Warn("relay ended the subscription", zap.String("relay", relayURL), zap.Duration("again_in", wait))
+		}
+		cancel()
 		select {
 		case <-ctx.Done():
 			return
 		case <-s.stopCh:
 			return
-		case event := <-sub.Events:
-			if event == nil {
-				continue
-			}
-			s.handleIncomingEvent(ctx, event)
+		case <-time.After(wait):
 		}
+		wait = min(2*wait, maxRelayRetryWait)
 	}
 }
 
@@ -1061,18 +1087,22 @@ func (s *federationService) createFileMetadataEvent(blob *core.Blob) nostr.Event
 
 func (s *federationService) getOrConnectRelay(ctx context.Context, url string) (*nostr.Relay, error) {
 	s.relayMu.RLock()
-	if relay, ok := s.relayConns[url]; ok {
-		s.relayMu.RUnlock()
+	relay, ok := s.relayConns[url]
+	s.relayMu.RUnlock()
+	if ok && relay.IsConnected() {
 		return relay, nil
 	}
-	s.relayMu.RUnlock()
 
 	s.relayMu.Lock()
 	defer s.relayMu.Unlock()
 
-	// Double-check after acquiring write lock
+	// Double-check after acquiring write lock. A connection that was lost does
+	// not come back by itself, so it is replaced.
 	if relay, ok := s.relayConns[url]; ok {
-		return relay, nil
+		if relay.IsConnected() {
+			return relay, nil
+		}
+		delete(s.relayConns, url)
 	}
 
 	relay, err := nostr.RelayConnect(ctx, url)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"sync"
 	"testing"
 	"time"
@@ -449,4 +451,68 @@ func TestCleanUp_SparesAnOwnerlessFileWithAnUndecidedReport(t *testing.T) {
 	res, err = gc.deleteOwnerless(ctx, 10)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, res.Deleted)
+}
+
+// A file that was already deleted when its report was preserved needs a storage
+// hold within 14 days of the report at most; the reminder lasts until then, or
+// until somebody records the hold.
+func TestStorageHold_ReminderUntilRecordedOrOver(t *testing.T) {
+	database, queries, _, blobs := removalEnv(t)
+	ctx := context.Background()
+	mod, err := NewModerationService(queries, blobs, nil, zap.NewNop())
+	require.NoError(t, err)
+	due := func() float64 {
+		require.NoError(t, mod.RefreshReportMetrics(ctx))
+		if testutil.CollectAndCount(metrics.ReportHoldDue) == 0 {
+			return 0
+		}
+		return testutil.ToFloat64(metrics.ReportHoldDue)
+	}
+	report, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
+	require.NoError(t, err)
+	require.ErrorIs(t, mod.RecordStorageHold(ctx, report.ID, "m"), core.ErrReportNotPreserved)
+	_, err = mod.ActionReport(ctx, report.ID, core.ReportActionRemoved, "m")
+	require.NoError(t, err)
+	require.Equal(t, float64(report.CreatedAt+14*86400), due())
+
+	const day = 86400
+	set := func(created, reviewed int64) {
+		_, err := database.Exec(`UPDATE reports SET created_at = $1, reviewed_at = $2`, created, reviewed)
+		require.NoError(t, err)
+	}
+	now := time.Now().Unix()
+	set(now-13*day, now-12*day)
+	require.Equal(t, float64(now+day), due(), "still there on day 13")
+	set(now-15*day, now-13*day)
+	require.Zero(t, due(), "over: storage has let go of it")
+
+	set(now-2*day, now-day/2)
+	require.NotZero(t, due())
+	require.NoError(t, mod.RecordStorageHold(ctx, report.ID, "m"))
+	require.NoError(t, mod.RecordStorageHold(ctx, report.ID, "someone else"), "twice is harmless")
+	require.Zero(t, due())
+	got, err := mod.GetReport(ctx, report.ID)
+	require.NoError(t, err)
+	require.NotZero(t, got.HoldSetAt)
+	require.Equal(t, core.ReportStatusPreserved, got.Status)
+	var by string
+	require.NoError(t, database.QueryRow(`SELECT hold_set_by FROM reports`).Scan(&by))
+	require.Equal(t, "m", by)
+}
+
+// The delete statement itself refuses, not only the list it works from.
+func TestDeleteOwnerlessBlob_RefusesAnUndecidedReport(t *testing.T) {
+	database, queries, _, blobs := removalEnv(t)
+	ctx := context.Background()
+	_, err := saveRm(ctx, blobs, rmAlice)
+	require.NoError(t, err)
+	mod, err := NewModerationService(queries, blobs, nil, zap.NewNop())
+	require.NoError(t, err)
+	_, err = mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
+	require.NoError(t, err)
+	_, err = database.Exec(`DELETE FROM blob_references`)
+	require.NoError(t, err)
+	_, err = queries.DeleteOwnerlessBlob(ctx, rmHash)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+	require.Equal(t, 1, countRows(t, database, "blobs"))
 }

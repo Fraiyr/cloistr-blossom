@@ -29,6 +29,7 @@ type moderationService struct {
 	metricsMu sync.Mutex
 	alerted   map[string]bool // report ids with a pending series
 	preserved map[[2]string]bool
+	holds     map[string]bool
 }
 
 // ModerationOption changes how the moderation service behaves.
@@ -118,16 +119,20 @@ func (s *moderationService) enterCSAM(ctx context.Context, id int32, blobHash st
 // maxAlertedReports bounds the per-report series: anybody can file a report.
 const maxAlertedReports = 20
 
+// storageKeeps is how long object storage keeps a deleted file.
+const storageKeeps = 14 * 24 * time.Hour
+
 // RefreshReportMetrics sets the alert metrics from the database, so that they
 // survive a restart and every replica shows the same.
 func (s *moderationService) RefreshReportMetrics(ctx context.Context) error {
 	s.metricsMu.Lock()
 	defer s.metricsMu.Unlock()
-	rows, err := s.queries.ListCSAMAlerts(ctx, sql.NullInt64{Int64: time.Now().Add(-24 * time.Hour).Unix(), Valid: true})
+	now := time.Now()
+	rows, err := s.queries.ListCSAMAlerts(ctx, sql.NullInt64{Int64: now.Add(-storageKeeps).Unix(), Valid: true})
 	if err != nil {
 		return fmt.Errorf("list csam reports: %w", err)
 	}
-	alerted, preserved := map[string]bool{}, map[[2]string]bool{}
+	alerted, preserved, holds := map[string]bool{}, map[[2]string]bool{}, map[string]bool{}
 	pending := 0
 	for _, row := range rows {
 		id := strconv.Itoa(int(row.ID))
@@ -141,7 +146,18 @@ func (s *moderationService) RefreshReportMetrics(ctx context.Context) error {
 		}
 		file := "kept"
 		if !row.HasFile {
+			// When it was deleted is known nowhere, only that it was before the
+			// report: a delete after that is held back. So storage keeps it for
+			// at most this long, and it needs a hold until then.
+			due := time.Unix(row.CreatedAt, 0).Add(storageKeeps)
+			if row.HoldSetAt.Valid || now.After(due) {
+				continue
+			}
 			file = "gone"
+			holds[id] = true
+			metrics.ReportHoldDue.WithLabelValues(id).Set(float64(due.Unix()))
+		} else if now.Sub(time.Unix(row.ReviewedAt.Int64, 0)) > 24*time.Hour {
+			continue
 		}
 		preserved[[2]string{id, file}] = true
 		metrics.ReportPreservedTimestamp.WithLabelValues(id, file).Set(float64(row.ReviewedAt.Int64))
@@ -160,7 +176,12 @@ func (s *moderationService) RefreshReportMetrics(ctx context.Context) error {
 			metrics.ReportPreservedTimestamp.DeleteLabelValues(l[0], l[1])
 		}
 	}
-	s.alerted, s.preserved = alerted, preserved
+	for id := range s.holds {
+		if !holds[id] {
+			metrics.ReportHoldDue.DeleteLabelValues(id)
+		}
+	}
+	s.alerted, s.preserved, s.holds = alerted, preserved, holds
 	return nil
 }
 
@@ -259,6 +280,33 @@ func (s *moderationService) ReviewReport(ctx context.Context, id int32, status c
 	}
 	if status == core.ReportStatusDismissed {
 		s.afterDismissal(ctx, id)
+	}
+	return nil
+}
+
+// RecordStorageHold notes that the storage hold for a preserved report is set.
+func (s *moderationService) RecordStorageHold(ctx context.Context, id int32, by string) error {
+	rows, err := s.queries.SetReportHold(ctx, db.SetReportHoldParams{
+		ID:        id,
+		HoldSetAt: sql.NullInt64{Int64: time.Now().Unix(), Valid: true},
+		HoldSetBy: sql.NullString{String: by, Valid: true},
+	})
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		report, err := s.GetReport(ctx, id)
+		if err != nil {
+			return err
+		}
+		if report.Status != core.ReportStatusPreserved {
+			return core.ErrReportNotPreserved
+		}
+		return nil // recorded before
+	}
+	s.log.Info("storage hold recorded", zap.Int32("report_id", id))
+	if err := s.RefreshReportMetrics(ctx); err != nil {
+		s.log.Warn("could not refresh report metrics", zap.Error(err))
 	}
 	return nil
 }
@@ -675,6 +723,7 @@ func (s *moderationService) dbReportToCore(r db.Report) *core.Report {
 	if r.ReviewedAt.Valid {
 		report.ReviewedAt = r.ReviewedAt.Int64
 	}
+	report.HoldSetAt = r.HoldSetAt.Int64
 	report.UploaderPubkey = r.UploaderPubkey.String
 	report.UploadedAt = r.UploadedAt.Int64
 	report.BlobSize = r.BlobSize.Int64

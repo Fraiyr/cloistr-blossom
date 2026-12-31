@@ -90,10 +90,16 @@ WHERE reports.id = $1 AND reports.uploader_pubkey IS NULL;
 
 -- name: ListCSAMAlerts :many
 -- Reports somebody must know about: open ones, and those preserved since $1.
-SELECT id, status, reviewed_at,
+SELECT id, status, created_at, reviewed_at, hold_set_at,
        EXISTS(SELECT 1 FROM blobs b WHERE b.hash = lower(reports.blob_hash)) AS has_file
 FROM reports
 WHERE (reason = 'csam' AND status = 'pending')
    OR (status = 'preserved' AND reviewed_at > $1)
 ORDER BY id
 LIMIT 1000;
+
+-- name: SetReportHold :execrows
+-- The first record counts.
+UPDATE reports
+SET hold_set_at = $2, hold_set_by = $3
+WHERE id = $1 AND status = 'preserved' AND hold_set_at IS NULL;

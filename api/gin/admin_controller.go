@@ -50,6 +50,7 @@ type AdminReport struct {
 	ReviewedBy     string `json:"reviewed_by,omitempty"`
 	CreatedAt      int64  `json:"created_at"`
 	ReviewedAt     int64  `json:"reviewed_at,omitempty"`
+	HoldSetAt      int64  `json:"hold_set_at,omitempty"`
 }
 
 // ReportActionRequest is the request body for taking action on a report.
@@ -511,10 +512,6 @@ func adminDashboardHTML(stats AdminStats) string {
                     row.insertCell().textContent = text;
                 });
                 const last = row.insertCell();
-                if (!withActions) {
-                    last.textContent = 'Hidden from everyone, every copy kept';
-                    return;
-                }
                 const button = (label, style, onclick) => {
                     const b = document.createElement('button');
                     b.className = 'btn ' + style;
@@ -522,6 +519,16 @@ func adminDashboardHTML(stats AdminStats) string {
                     b.onclick = onclick;
                     last.appendChild(b);
                 };
+                if (!withActions) {
+                    const hold = r.hold_set_at ? 'storage hold set ' + new Date(r.hold_set_at * 1000).toLocaleDateString() : 'no storage hold noted yet ';
+                    last.textContent = 'Hidden from everyone, every copy kept; ' + hold;
+                    if (!r.hold_set_at) {
+                        button('Storage hold is set', 'btn-primary', () => {
+                            if (confirm('Only press this when the hold in object storage is really set. It stops the reminder.')) sendReport(r.id, '/hold', 'POST', {});
+                        });
+                    }
+                    return;
+                }
                 const csam = r.reason === 'csam';
                 button(csam ? 'Hide and preserve' : 'Remove', 'btn-danger', () => actOnReport(r.id, 'removed',
                     csam ? 'Hide this file from everyone and keep every copy? This cannot be undone here.' : 'Delete this file for everyone?'));
@@ -613,6 +620,7 @@ func adminReportFrom(r *core.Report) AdminReport {
 		ReviewedBy:     r.ReviewedBy,
 		CreatedAt:      r.CreatedAt,
 		ReviewedAt:     r.ReviewedAt,
+		HoldSetAt:      r.HoldSetAt,
 	}
 	if r.Reason == core.ReportReasonCSAM || r.Status == core.ReportStatusPreserved {
 		report.BlobURL = ""
@@ -625,7 +633,7 @@ func abortOnReportError(ctx *gin.Context, err error) {
 	switch {
 	case errors.Is(err, core.ErrReportNotFound):
 		clerrors.NotFound(clerrors.CodeResourceNotFound, core.ErrReportNotFound.Error()).Abort(ctx)
-	case errors.Is(err, core.ErrReportPreserved), errors.Is(err, core.ErrReportNotPending):
+	case errors.Is(err, core.ErrReportPreserved), errors.Is(err, core.ErrReportNotPending), errors.Is(err, core.ErrReportNotPreserved):
 		clerrors.Conflict(clerrors.CodeResourceConflict, err.Error()).Abort(ctx)
 	case errors.Is(err, core.ErrBanNeedsKeys), errors.Is(err, core.ErrNotAnOwner):
 		clerrors.BadRequest(clerrors.CodeInvalidInput, err.Error()).Abort(ctx)
@@ -681,6 +689,29 @@ func getReportOwners(services core.Services) gin.HandlerFunc {
 			return
 		}
 		ctx.JSON(http.StatusOK, gin.H{"owners": append([]string{}, owners...), "deletions": deletions})
+	}
+}
+
+// recordStorageHold handles POST /admin/api/reports/:id/hold: somebody has set
+// the storage hold for a preserved report. It sets nothing in storage itself.
+func recordStorageHold(services core.Services) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		id, err := strconv.ParseInt(ctx.Param("id"), 10, 32)
+		if err != nil {
+			clerrors.BadRequest(clerrors.CodeInvalidInput, "invalid report ID").Abort(ctx)
+			return
+		}
+		by := ""
+		if session, exists := ctx.Get("admin_session"); exists {
+			if s, ok := session.(*core.AdminSession); ok {
+				by = s.Pubkey
+			}
+		}
+		if err := services.Moderation().RecordStorageHold(ctx.Request.Context(), int32(id), by); err != nil {
+			abortOnReportError(ctx, err)
+			return
+		}
+		ctx.JSON(http.StatusOK, gin.H{"message": "Noted: the storage hold is set."})
 	}
 }
 
@@ -986,6 +1017,7 @@ func RegisterAdminRoutes(r *gin.Engine, services core.Services, publicURL, admin
 	protectedAPI.GET("/reports/:id/owners", getReportOwners(services))
 	protectedAPI.PATCH("/reports/:id", setReportReason(services))
 	protectedAPI.POST("/reports/:id/action", actionReport(services))
+	protectedAPI.POST("/reports/:id/hold", recordStorageHold(services))
 
 	// Blocklist management
 	protectedAPI.GET("/blocklist", listBlocklist(services))
