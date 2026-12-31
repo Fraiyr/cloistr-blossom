@@ -281,3 +281,11 @@ CREATE TABLE IF NOT EXISTS taken_back_deletions (
     deleted_at    BIGINT NOT NULL,
     taken_back_at BIGINT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS object_removals (
+    hash       TEXT PRIMARY KEY,
+    since      BIGINT NOT NULL,
+    token      BIGINT NOT NULL,
+    attempts   BIGINT NOT NULL DEFAULT 0,
+    last_error TEXT
+);

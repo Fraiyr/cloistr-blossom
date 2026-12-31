@@ -342,7 +342,17 @@ func (s *videoService) StartTranscode(ctx context.Context, blobHash string, qual
 	s.jobsMu.Unlock()
 
 	// Start transcoding in background
-	go s.runTranscode(context.Background(), job)
+	go func() {
+		s.runTranscode(context.Background(), job)
+		// The file may have been deleted while its parts were being written.
+		if b, ok := s.blobs.(interface {
+			leftBehind(context.Context, string) error
+		}); ok {
+			if err := b.leftBehind(context.Background(), blobHash); err != nil {
+				s.log.Warn("could not check for parts of a deleted file", zap.String("hash", blobHash), zap.Error(err))
+			}
+		}
+	}()
 
 	return job, nil
 }

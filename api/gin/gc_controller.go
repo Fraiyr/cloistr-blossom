@@ -65,3 +65,17 @@ func parseReconcileParams(ctx *gin.Context) (dryRun bool, limit int) {
 	}
 	return dryRun, limit
 }
+
+// gcOrphans handles GET /admin/api/gc/orphans: what is in object storage and
+// not in the database, and the other way round. It goes through the whole
+// bucket and changes nothing.
+func gcOrphans(services core.Services) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		report, err := services.GC().Orphans(ctx.Request.Context())
+		if err != nil {
+			clerrors.InternalError(clerrors.CodeInternalError, "failed to compare object storage with the database").Abort(ctx)
+			return
+		}
+		ctx.JSON(http.StatusOK, report)
+	}
+}

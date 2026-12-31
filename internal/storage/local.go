@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 // LocalStorage implements StorageBackend using the local filesystem.
@@ -131,3 +133,41 @@ func validPrefix(prefix string) bool {
 }
 
 var prefixPattern = regexp.MustCompile(`^[a-z]{3,}/[a-f0-9]{64}/$`)
+
+// List walks the storage directory.
+func (s *LocalStorage) List(ctx context.Context, each func(Object) error) error {
+	return filepath.WalkDir(s.basePath, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil // removed while walking
+			}
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		rel, err := filepath.Rel(s.basePath, path)
+		if err != nil {
+			return err
+		}
+		return each(Object{Name: objectName(filepath.ToSlash(rel)), Size: info.Size(), Modified: info.ModTime()})
+	})
+}
+
+// objectName undoes the two folders put in front of a name.
+func objectName(path string) string {
+	if parts := strings.SplitN(path, "/", 3); len(parts) == 3 {
+		return strings.TrimPrefix(parts[2], "/")
+	}
+	return path
+}

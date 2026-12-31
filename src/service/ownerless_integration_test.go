@@ -121,6 +121,11 @@ func TestSave_NoFileWithoutOwner_Postgres(t *testing.T) {
 	t.Run("an upload restores a missing object", func(t *testing.T) {
 		requireUploadRestoresObject(t, database, local, blobs, "none", []byte("on Postgres"))
 	})
+	t.Run("unfinished deletes are finished later", func(t *testing.T) {
+		_, err := database.Exec(`TRUNCATE blobs, removed_blobs, reports, object_removals CASCADE`)
+		require.NoError(t, err)
+		requireUnfinishedDeletesAreFinished(t, database)
+	})
 	t.Run("deletes wait for an undecided report", func(t *testing.T) {
 		_, err := database.Exec(`TRUNCATE blobs, removed_blobs, reports CASCADE`)
 		require.NoError(t, err)

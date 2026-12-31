@@ -976,6 +976,7 @@ func RegisterAdminRoutes(r *gin.Engine, services core.Services, publicURL, admin
 	// Garbage-collection / reconciliation (ops). Report is read-only;
 	// reconcile is dry-run unless called with ?confirm=true.
 	protectedAPI.GET("/gc/report", gcReport(services))
+	protectedAPI.GET("/gc/orphans", gcOrphans(services))
 	protectedAPI.POST("/gc/reconcile", gcReconcile(services))
 
 	// Report management

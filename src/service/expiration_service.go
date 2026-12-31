@@ -190,14 +190,17 @@ func (s *expirationService) cleanupExpiredLocked(ctx context.Context) (int, erro
 
 		// Remove the database record first so an expired blob never re-surfaces
 		// even if the storage delete fails (it is retried next run otherwise).
-		rows, err := s.queries.DeleteBlobFromHash(ctx, blob.Hash)
+		deletedRecord, err := deleteRecord(ctx, s.rawDB, s.queries, blob.Hash, func(q *db.Queries) (bool, error) {
+			rows, err := q.DeleteBlobFromHash(ctx, blob.Hash)
+			return rows > 0, err
+		})
 		if err != nil {
 			s.log.Warn("failed to delete expired blob record",
 				zap.String("hash", blob.Hash),
 				zap.Error(err))
 			continue
 		}
-		if rows == 0 {
+		if !deletedRecord {
 			// Evidence, or deleted by someone else since the listing: not ours
 			// to remove from storage. With a csam report open the file expires
 			// like any other for everyone who can see it, and is kept.
@@ -214,11 +217,11 @@ func (s *expirationService) cleanupExpiredLocked(ctx context.Context) (int, erro
 			continue
 		}
 
-		if err := removeObject(ctx, s.rawDB, s.queries, s.storage, blob.Hash); err != nil {
+		if err := removeObject(ctx, s.rawDB, s.queries, s.storage, blob.Hash, false); err != nil {
 			s.log.Warn("failed to delete expired blob from storage",
 				zap.String("hash", blob.Hash),
 				zap.Error(err))
-			// Continue: the DB record is already gone.
+			// Continue: the record is gone, and the bytes are tried again.
 		}
 
 		// Every owner was charged the full size on upload (dedup included), so

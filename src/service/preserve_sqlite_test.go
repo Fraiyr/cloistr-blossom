@@ -82,7 +82,7 @@ func requirePreservedSurvivesEverything(t *testing.T, database *sql.DB, queries 
 
 	// Expiry.
 	require.NoError(t, queries.SetBlobExpiration(ctx, db.SetBlobExpirationParams{Hash: rmHash, ExpiresAt: sql.NullInt64{Int64: 1, Valid: true}}))
-	expiry := &expirationService{queries: queries, storage: store, quota: quota, config: core.ExpirationConfig{}, log: zap.NewNop()}
+	expiry := &expirationService{rawDB: database, queries: queries, storage: store, quota: quota, config: core.ExpirationConfig{}, log: zap.NewNop()}
 	n, err := expiry.cleanupExpiredLocked(ctx)
 	require.NoError(t, err)
 	require.Zero(t, n)
@@ -91,7 +91,7 @@ func requirePreservedSurvivesEverything(t *testing.T, database *sql.DB, queries 
 	// Clean-up of files without an owner.
 	_, err = database.Exec(`DELETE FROM blob_references`)
 	require.NoError(t, err)
-	gc := &gcService{queries: queries, storage: store, log: zap.NewNop()}
+	gc := &gcService{rawDB: database, queries: queries, storage: store, log: zap.NewNop()}
 	res, err := gc.deleteOwnerless(ctx, 100)
 	require.NoError(t, err)
 	require.Zero(t, res.Deleted)

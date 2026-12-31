@@ -161,6 +161,9 @@ func applyGCIntegrationSchema(sqlDB *sql.DB) error {
 		CREATE TABLE IF NOT EXISTS reports (
 			id SERIAL PRIMARY KEY, blob_hash TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS object_removals (
+			hash TEXT PRIMARY KEY, since BIGINT NOT NULL, token BIGINT NOT NULL, attempts BIGINT NOT NULL DEFAULT 0, last_error TEXT
+		);
 		CREATE TABLE IF NOT EXISTS removed_blobs (
 			hash TEXT PRIMARY KEY, reason TEXT NOT NULL, removed_by TEXT NOT NULL, report_id INTEGER, created_at BIGINT NOT NULL
 		);
