@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/gif"
@@ -93,13 +94,18 @@ func (p *ImageProcessor) Process(data io.Reader, opts ProcessOptions) (*ProcessR
 	if err != nil {
 		return nil, fmt.Errorf("read image: %w", err)
 	}
-	_, format, err := image.DecodeConfig(bytes.NewReader(src))
+	_, format, err := checkDecodable(src)
 	if err != nil {
-		return nil, fmt.Errorf("decode image: %w", err)
+		return nil, err
 	}
 	// Re-encoding drops EXIF, so apply its orientation to the pixels first or
 	// a portrait phone photo comes back sideways.
-	img, err := imaging.Decode(bytes.NewReader(src), imaging.AutoOrientation(true))
+	img, err := withDecodeSlot(func() (image.Image, error) {
+		return imaging.Decode(bytes.NewReader(src), imaging.AutoOrientation(true))
+	})
+	if errors.Is(err, ErrImageBusy) || errors.Is(err, ErrImageTooLarge) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("decode image: %w", err)
 	}
@@ -213,9 +219,16 @@ func (p *ImageProcessor) GetDimensions(data io.Reader) (width, height int, err e
 	return config.Width, config.Height, nil
 }
 
-// DecodeWebP decodes a WebP image.
+// DecodeWebP decodes a WebP image, under the same limits as Process.
 func DecodeWebP(data io.Reader) (image.Image, error) {
-	return webp.Decode(data)
+	src, err := io.ReadAll(data)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := checkDecodable(src); err != nil {
+		return nil, err
+	}
+	return withDecodeSlot(func() (image.Image, error) { return webp.Decode(bytes.NewReader(src)) })
 }
 
 // FormatToContentType converts an ImageFormat to its MIME content type.

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/media"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/metrics"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
 	"github.com/gabriel-vasile/mimetype"
@@ -110,6 +111,9 @@ func uploadMedia(
 			contentType,
 			opts,
 		)
+		if abortImageLimit(ctx, err) {
+			return
+		}
 		if err != nil {
 			metrics.ErrorsTotal.WithLabelValues("media_processing").Inc()
 			clerrors.InternalError(clerrors.CodeInternalError, fmt.Sprintf("failed to process media: %s", err.Error())).Abort(ctx)
@@ -133,7 +137,6 @@ func uploadMedia(
 				return
 			}
 		}
-
 
 		// Check if x tag matches (if provided in auth)
 		if xTag := ctx.GetString("x"); xTag != "" && xTag != originalHashStr {
@@ -244,7 +247,11 @@ func getThumbnail(
 		}
 
 		// Generate thumbnail
+		width, height = media.SnapSize(width), media.SnapSize(height)
 		result, err := services.Media().GetThumbnail(ctx.Request.Context(), hash, width, height)
+		if abortImageLimit(ctx, err) {
+			return
+		}
 		if errors.Is(err, core.ErrBlobUnavailable) {
 			// Unknown is not "not found": the file may well exist.
 			abortLookupUnavailable(ctx)
@@ -268,13 +275,13 @@ func parseMediaOptions(ctx *gin.Context) *core.MediaProcessOptions {
 
 	if w := ctx.Query("w"); w != "" {
 		if width, err := strconv.Atoi(w); err == nil && width > 0 && width <= 4096 {
-			opts.Width = width
+			opts.Width = media.SnapSize(width)
 		}
 	}
 
 	if h := ctx.Query("h"); h != "" {
 		if height, err := strconv.Atoi(h); err == nil && height > 0 && height <= 4096 {
-			opts.Height = height
+			opts.Height = media.SnapSize(height)
 		}
 	}
 
@@ -301,4 +308,19 @@ func parseMediaOptions(ctx *gin.Context) *core.MediaProcessOptions {
 // ptr is a helper to create a pointer to a string.
 func ptr(s string) *string {
 	return &s
+}
+
+// abortImageLimit answers for a picture over a decode limit (422) or a busy
+// decode slot (503, try again), and reports whether it did.
+func abortImageLimit(ctx *gin.Context, err error) bool {
+	switch {
+	case errors.Is(err, media.ErrImageBusy):
+		ctx.Header("Retry-After", "5")
+		clerrors.New(clerrors.CodeServiceUnavailable, "pictures are being processed for others; please try again in a few seconds", http.StatusServiceUnavailable).Abort(ctx)
+		return true
+	case errors.Is(err, media.ErrImageTooLarge):
+		clerrors.New(clerrors.CodeValidationFailed, "this picture is too large to resize here; the original file is unaffected", http.StatusUnprocessableEntity).Abort(ctx)
+		return true
+	}
+	return false
 }

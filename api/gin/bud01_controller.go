@@ -88,8 +88,8 @@ func processOptionsFromQuery(ctx *gin.Context) (media.ProcessOptions, bool) {
 	height, _ := strconv.Atoi(ctx.Query("height"))
 
 	opts := media.ProcessOptions{
-		Width:  width,
-		Height: height,
+		Width:  media.SnapSize(width),
+		Height: media.SnapSize(height),
 	}
 
 	// Handle thumbnail presets
@@ -280,8 +280,13 @@ func getBlob(
 
 		// Process image
 		result, err := processor.Process(bytes.NewReader(fileBytes), opts)
+		if errors.Is(err, media.ErrImageBusy) {
+			abortImageLimit(ctx, err)
+			return
+		}
 		if err != nil {
-			// On processing error, return original
+			// On processing error, a picture over a decode limit included,
+			// return the original: serving it costs no decode.
 			writeOriginal()
 			return
 		}
