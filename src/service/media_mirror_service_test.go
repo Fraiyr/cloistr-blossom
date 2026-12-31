@@ -125,7 +125,7 @@ func TestMirrorFetchesAndCaches(t *testing.T) {
 	if first.FromCache {
 		t.Error("first fetch reported a cache hit")
 	}
-	if !bytes.Equal(first.Data, body) {
+	if want, _, _ := svc.shrink(context.Background(), body, "image/png"); !bytes.Equal(first.Data, want) {
 		t.Error("mirrored bytes differ from the origin's")
 	}
 	if first.Mime != "image/png" {
@@ -361,7 +361,7 @@ func TestMirrorRetriesAfterNegativeTTLExpires(t *testing.T) {
 	if err != nil {
 		t.Fatalf("retry after the negative TTL expired: %v", err)
 	}
-	if !bytes.Equal(got.Data, body) {
+	if want, _, _ := svc.shrink(context.Background(), body, "image/png"); !bytes.Equal(got.Data, want) {
 		t.Error("retry returned the wrong bytes")
 	}
 }
@@ -607,7 +607,7 @@ func TestMirrorRefetchesAfterEviction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-fetch after eviction: %v", err)
 	}
-	if !bytes.Equal(got.Data, body) {
+	if want, _, _ := svc.shrink(context.Background(), body, "image/png"); !bytes.Equal(got.Data, want) {
 		t.Error("re-fetched bytes differ from the origin's")
 	}
 	if got := atomic.LoadInt32(&hits); got != 2 {

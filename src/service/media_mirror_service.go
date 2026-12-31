@@ -11,6 +11,7 @@ import (
 	"image"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -76,6 +77,12 @@ type mediaMirrorService struct {
 	fetchMu     sync.Mutex
 	fetchWindow time.Time
 	fetchCount  int
+	// hostCount is the fetches started per remote host in the same window;
+	// it is cleared with the window, so it never outgrows one minute.
+	hostCount map[string]int
+
+	// resizeSlots is the decode pool (see shrink).
+	resizeSlots chan struct{}
 
 	// now is time.Now, replaceable in tests.
 	now func() time.Time
@@ -115,18 +122,27 @@ func NewMediaMirrorService(
 	log *zap.Logger,
 ) (core.MediaMirrorService, error) {
 	s := &mediaMirrorService{
-		queries:  queries,
-		blobs:    blobs,
-		config:   config,
-		log:      log,
-		inflight: make(map[string]*inflightFetch),
-		now:      time.Now,
-		stopCh:   make(chan struct{}),
+		queries:   queries,
+		blobs:     blobs,
+		config:    config,
+		log:       log,
+		inflight:  make(map[string]*inflightFetch),
+		now:       time.Now,
+		hostCount: make(map[string]int),
+		stopCh:    make(chan struct{}),
 	}
 
 	if !config.Enabled {
 		return s, nil
 	}
+	if config.ResizeTo <= 0 {
+		return nil, fmt.Errorf("media mirror resize_to must be positive")
+	}
+	workers := config.ResizeWorkers
+	if workers <= 0 {
+		workers = 1
+	}
+	s.resizeSlots = make(chan struct{}, workers)
 
 	for _, mime := range config.AllowedMimeTypes {
 		if !supportedMirrorTypes[strings.ToLower(strings.TrimSpace(mime))] {
@@ -392,7 +408,7 @@ func (s *mediaMirrorService) fetchOnce(ctx context.Context, key, canonical strin
 	}
 	// Only a fetch that will actually go out spends the budget; waiters on
 	// an in-flight fetch above share its result for free.
-	if !s.takeFetchBudget() {
+	if !s.takeFetchBudget(hostOf(canonical)) {
 		s.inflightMu.Unlock()
 		metrics.MirrorRequests.WithLabelValues("busy").Inc()
 		return nil, core.NewMirrorError(core.MirrorStatusUnreachable, core.MirrorReasonBusy, "")
@@ -422,22 +438,34 @@ func (s *mediaMirrorService) fetchOnce(ctx context.Context, key, canonical strin
 // takeFetchBudget reports whether another remote fetch may start in the
 // current minute, and counts it if so. A fixed one-minute window is enough
 // here: the point is a ceiling on outbound work, not smooth pacing.
-func (s *mediaMirrorService) takeFetchBudget() bool {
-	if s.config.MaxFetchesPerMinute <= 0 {
-		return true
-	}
+func (s *mediaMirrorService) takeFetchBudget(host string) bool {
 	now := s.now()
 	s.fetchMu.Lock()
 	defer s.fetchMu.Unlock()
 	if now.Sub(s.fetchWindow) >= time.Minute || now.Before(s.fetchWindow) {
 		s.fetchWindow = now
 		s.fetchCount = 0
+		clear(s.hostCount)
 	}
-	if s.fetchCount >= s.config.MaxFetchesPerMinute {
+	if s.config.MaxFetchesPerMinute > 0 && s.fetchCount >= s.config.MaxFetchesPerMinute {
+		return false
+	}
+	if s.config.MaxFetchesPerHostPerMinute > 0 && s.hostCount[host] >= s.config.MaxFetchesPerHostPerMinute {
 		return false
 	}
 	s.fetchCount++
+	s.hostCount[host]++
 	return true
+}
+
+// hostOf is the host a fetch budget is counted against: the canonical URL's
+// host name, without port.
+func hostOf(canonical string) string {
+	u, err := url.Parse(canonical)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }
 
 // fetchAndStore performs the outbound request, validates the content, stores
@@ -596,6 +624,24 @@ func (s *mediaMirrorService) doFetch(ctx context.Context, canonical string) (*co
 	}
 
 	if err := s.checkDimensions(data); err != nil {
+		return nil, err
+	}
+
+	// A removed file must never come back, and a shrunk copy has a hash of
+	// its own that the removed list does not know. So the ORIGINAL bytes are
+	// checked here, before anything is made from them; the save below checks
+	// the copy as well.
+	original, _ := hashBytes(data)
+	removed, err := s.queries.IsHashRemoved(ctx, original)
+	if err != nil {
+		return nil, core.NewMirrorError(core.MirrorStatusUnreachable, core.MirrorReasonStorage, err.Error())
+	}
+	if removed {
+		return nil, core.NewMirrorError(core.MirrorStatusRefused, core.MirrorReasonStorage, "removed file")
+	}
+
+	data, mime, err = s.shrink(ctx, data, mime)
+	if err != nil {
 		return nil, err
 	}
 
