@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"io"
 	"testing"
 
@@ -103,12 +105,54 @@ func TestBlobLookup_StorageDownIsUnavailable(t *testing.T) {
 	assert.Equal(t, int64(5), desc.Size)
 }
 
-func TestBlobLookup_StorageObjectMissingIsNotFound(t *testing.T) {
+// A wrong bucket, or one restored to an earlier day, must not look to every
+// client as if the files had been deleted.
+func TestBlobLookup_ObjectMissingIsUnavailable(t *testing.T) {
 	store, blobs, _ := lookupFailureEnv(t)
+	ctx := context.Background()
 	store.missing = true
+	before := testutil.ToFloat64(metrics.ObjectsMissing)
 
-	_, err := blobs.GetFromHash(context.Background(), lfHash)
+	_, err := blobs.GetFromHash(ctx, lfHash)
+	requireUnavailable(t, err, "content read with the object missing")
+	assert.NotErrorIs(t, err, storage.ErrBlobNotFound)
+	assert.Equal(t, before+1, testutil.ToFloat64(metrics.ObjectsMissing))
+
+	_, err = blobs.GetDescriptor(ctx, lfHash)
+	assert.NoError(t, err, "HEAD goes by the record")
+	list, err := blobs.GetFromPubkey(ctx, lfOwner)
+	require.NoError(t, err)
+	assert.Len(t, list, 1, "and so does the owner's list")
+}
+
+// deletedDuringGet drops the record while the object is being asked for.
+type deletedDuringGet struct {
+	storage.StorageBackend
+	drop func()
+}
+
+func (d *deletedDuringGet) Get(context.Context, string) (io.ReadCloser, error) {
+	d.drop()
+	return nil, storage.ErrBlobNotFound
+}
+
+func TestBlobLookup_DeletedMeanwhileIsNotFound(t *testing.T) {
+	database, queries, local, blobs := removalEnv(t)
+	ctx := context.Background()
+	_, err := saveRm(ctx, blobs, rmAlice)
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE blobs SET blob = $1`, []byte{})
+	require.NoError(t, err)
+	store := &deletedDuringGet{local, func() {
+		_, err := blobs.DeleteReference(ctx, rmAlice, rmHash)
+		require.NoError(t, err)
+	}}
+	racing, err := NewBlobService(database, queries, store, nil, "http://test.invalid", zap.NewNop())
+	require.NoError(t, err)
+	before := testutil.ToFloat64(metrics.ObjectsMissing)
+	_, err = racing.GetFromHash(ctx, rmHash)
 	assert.ErrorIs(t, err, core.ErrBlobNotFound)
+	assert.Equal(t, before, testutil.ToFloat64(metrics.ObjectsMissing), "nothing is wrong here")
 }
 
 func TestBlobLookup_DatabaseDownIsUnavailable(t *testing.T) {

@@ -30,6 +30,7 @@ const adminTestServer = "files.test.invalid"
 
 // adminEnv runs the production router (SetupRoutes) over the real services.
 type adminEnv struct {
+	store  string // folder of the last server's object store
 	t      *testing.T
 	sk, pk string
 	dbPath string
@@ -60,6 +61,7 @@ func (e *adminEnv) serverWith(wrap func(core.Services) core.Services) (*gin.Engi
 	conf := &config.Config{CdnUrl: "https://" + adminTestServer, AdminPubkey: e.pk}
 	conf.Storage.Backend = "local"
 	conf.Storage.Local.Path = e.t.TempDir()
+	e.store = conf.Storage.Local.Path
 	conf.MaxUploadSizeBytes = 10 << 20
 	conf.AllowedMimeTypes = []string{"*"}
 	for _, resource := range []string{"UPLOAD", "GET", "LIST"} {

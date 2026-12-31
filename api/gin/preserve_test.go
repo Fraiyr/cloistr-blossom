@@ -12,6 +12,8 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -30,6 +32,7 @@ type preserveEnv struct {
 	r     http.Handler
 	db    *sql.DB
 	token string
+	store string // the object store's folder
 	alice string // secret keys
 	bob   string
 	data  []byte
@@ -45,7 +48,7 @@ func newPreserveEnv(t *testing.T) *preserveEnv {
 	require.NoError(t, png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 400, 400))))
 	sum := sha256.Sum256(picture.Bytes())
 	e := &preserveEnv{
-		t: t, r: engine, db: database, token: env.login(engine),
+		t: t, r: engine, db: database, token: env.login(engine), store: env.store,
 		alice: nostr.GeneratePrivateKey(), bob: nostr.GeneratePrivateKey(),
 		data: picture.Bytes(), hash: hex.EncodeToString(sum[:]),
 	}
@@ -415,4 +418,33 @@ func TestMedia_NotesWhatTheCopyWasMadeFrom(t *testing.T) {
 	_, err := e.db.Exec(`DROP TABLE media_derivations`)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusServiceUnavailable, e.as(e.alice, "media", http.MethodPut, "/media", e.data).Code)
+}
+
+// What a client sees when the bucket is not the one the records belong to.
+func TestWrongBucket_LooksLikeAnOutageNotLikeADelete(t *testing.T) {
+	e := newPreserveEnv(t)
+	// The local store of the test server is a temporary folder: empty it.
+	_, err := e.db.Exec(`UPDATE blobs SET blob = $1`, []byte{})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, e.call(http.MethodGet, "/"+e.hash, nil).Code, "read from the object store")
+	emptyDir(t, e.store)
+
+	for _, p := range []string{"/" + e.hash, "/" + e.hash + "?thumbnail=small", "/" + e.hash + "/thumb"} {
+		w := e.call(http.MethodGet, p, nil)
+		require.Equal(t, http.StatusServiceUnavailable, w.Code, p)
+		require.NotEmpty(t, w.Header().Get("Retry-After"), p)
+	}
+	require.Equal(t, http.StatusOK, e.call(http.MethodHead, "/"+e.hash, nil).Code)
+	require.Contains(t, e.as(e.alice, "list", http.MethodGet, "/list/"+e.pubkey(e.alice), nil).Body.String(), e.hash)
+	require.Equal(t, http.StatusNotFound, e.call(http.MethodGet, "/"+strings.Repeat("ab", 32), nil).Code, "never had it")
+}
+
+func emptyDir(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.NotEmpty(t, entries)
+	for _, entry := range entries {
+		require.NoError(t, os.RemoveAll(filepath.Join(dir, entry.Name())))
+	}
 }

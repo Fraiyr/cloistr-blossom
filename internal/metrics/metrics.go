@@ -280,6 +280,14 @@ var (
 		Help:      "Unix time the csam report metrics were last read from the database",
 	})
 
+	// ObjectsMissing counts reads of a file that is on record but not in object
+	// storage. Never normal: a wrong or restored bucket, or a lost object.
+	ObjectsMissing = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "objects_missing_total",
+		Help:      "Reads of files that are on record but missing from object storage",
+	})
+
 	// OrphanedBlobs tracks blobs whose reference bookkeeping has drifted.
 	// kind is one of: "zero_ref" (ref_count <= 0) or "ownerless" (no
 	// blob_references row). Updated whenever a reconcile report runs.

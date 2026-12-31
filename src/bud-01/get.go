@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/encryption"
-	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/storage"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
 )
 
@@ -33,11 +32,11 @@ func GetBlob(
 }
 
 // classifyLookupError returns core.ErrBlobNotFound only when the blob is
-// known to be absent (no row, or the object store's own not-found). Every
-// other failure wraps core.ErrBlobUnavailable: the server could not tell, and
+// known to be absent: no row. The object store not having a file that is on
+// record is our fault and says nothing about the file. Every other failure wraps core.ErrBlobUnavailable: the server could not tell, and
 // a client told "not found" would forget a file that still exists.
 func classifyLookupError(err error) error {
-	if errors.Is(err, core.ErrBlobNotFound) || errors.Is(err, sql.ErrNoRows) || errors.Is(err, storage.ErrBlobNotFound) {
+	if errors.Is(err, core.ErrBlobNotFound) || errors.Is(err, sql.ErrNoRows) {
 		return core.ErrBlobNotFound
 	}
 	if errors.Is(err, core.ErrBlobUnavailable) {

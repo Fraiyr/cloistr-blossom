@@ -14,6 +14,7 @@ import (
 
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/db"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/encryption"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/metrics"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/storage"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
 )
@@ -355,6 +356,20 @@ func (r *blobService) descriptorFromMeta(meta db.GetBlobMetaFromHashRow) *core.B
 	return blob
 }
 
+// objectMissing sorts out a file the object store does not have although its
+// record was just read. If the record is gone as well by now, the file was
+// deleted meanwhile and is not found. If not, our storage is wrong (another
+// bucket, one restored to an earlier day, a lost object), and that must never
+// look like a deleted file: a client would tell its user that it is gone.
+func (r *blobService) objectMissing(ctx context.Context, sha256 string) error {
+	if _, err := r.queries.GetBlobMetaFromHash(ctx, sha256); err != nil {
+		return lookupError(sha256, err)
+	}
+	metrics.ObjectsMissing.Inc()
+	r.log.Error("file is on record but missing from object storage", zap.String("hash", sha256))
+	return fmt.Errorf("blob %s: on record but missing from object storage: %w", sha256, core.ErrBlobUnavailable)
+}
+
 func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blob, error) {
 	dbBlob, err := r.queries.GetBlobFromHash(ctx, sha256)
 	if err != nil {
@@ -365,11 +380,12 @@ func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blo
 
 	// If we have a storage backend and the DB blob data is empty, fetch from
 	// storage. A failed read is an error, never a blob with no bytes: callers
-	// would serve or copy the empty content as if it were the file.
-	if r.storage != nil && len(dbBlob.Blob) == 0 {
+	// would serve or copy the empty content as if it were the file. A file that
+	// is empty itself needs no look there.
+	if r.storage != nil && len(dbBlob.Blob) == 0 && dbBlob.Size > 0 {
 		reader, err := r.storage.Get(ctx, sha256)
 		if errors.Is(err, storage.ErrBlobNotFound) {
-			return nil, fmt.Errorf("blob %s: %w: %w", sha256, core.ErrBlobNotFound, err)
+			return nil, r.objectMissing(ctx, sha256)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("blob %s: %w: %w", sha256, core.ErrBlobUnavailable, err)
