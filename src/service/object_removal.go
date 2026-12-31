@@ -95,6 +95,29 @@ func removeObject(ctx context.Context, database *sql.DB, queries *db.Queries, st
 	return nil
 }
 
+// overdueEvidence is what an overdue removal must still leave alone: preserved
+// evidence, and any csam report made since the removal was first tried. Only
+// the undecided reports that made it overdue are passed over; a report that
+// came later, while the store refused and the bytes were still there, is new
+// evidence.
+func overdueEvidence(ctx context.Context, q *db.Queries, hash string) (bool, error) {
+	preserved, err := q.IsHashPreserved(ctx, hash)
+	if err != nil || preserved {
+		return preserved, err
+	}
+	since, err := q.GetObjectRemovalSince(ctx, hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		since = time.Now().Unix()
+	} else if err != nil {
+		return false, fmt.Errorf("read object removal: %w", err)
+	}
+	reported, err := q.HasCSAMReportSince(ctx, db.HasCSAMReportSinceParams{BlobHash: hash, CreatedAt: since})
+	if err != nil {
+		return false, fmt.Errorf("check csam reports: %w", err)
+	}
+	return reported, nil
+}
+
 // takeAway does the removal itself. kept means it left evidence in place.
 func takeAway(ctx context.Context, database *sql.DB, queries *db.Queries, store storage.StorageBackend, hash string, overdue bool) (kept bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, objectRemovalTimeout)
@@ -114,7 +137,7 @@ func takeAway(ctx context.Context, database *sql.DB, queries *db.Queries, store 
 	}
 	evidence := false
 	if overdue {
-		evidence, err = q.IsHashPreserved(ctx, hash)
+		evidence, err = overdueEvidence(ctx, q, hash)
 	} else {
 		evidence, err = isEvidence(ctx, q, hash)
 	}

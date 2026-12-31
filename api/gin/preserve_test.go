@@ -333,7 +333,7 @@ func TestBan_NamesTheKeysAndSaysWhatHappened(t *testing.T) {
 	w = e.act(gone, "user_banned")
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "Nobody was banned")
-	require.Contains(t, w.Body.String(), "Ask for a storage hold now")
+	require.Contains(t, w.Body.String(), "Ask for a storage hold today")
 	require.Equal(t, "preserved", e.getReport(gone).Status)
 	hold := fmt.Sprintf("/admin/api/reports/%d/hold", gone)
 	require.Equal(t, http.StatusConflict, e.call(http.MethodPost, fmt.Sprintf("/admin/api/reports/%d/hold", id), nil).Code, "not preserved")

@@ -147,9 +147,11 @@ func (s *moderationService) RefreshReportMetrics(ctx context.Context) error {
 		file := "kept"
 		if !row.HasFile {
 			// When it was deleted is known nowhere, only that it was before the
-			// report: a delete after that is held back. So storage keeps it for
-			// at most this long, and it needs a hold until then.
-			due := time.Unix(row.CreatedAt, 0).Add(storageKeeps)
+			// report was decided: a report filed as something else holds
+			// nothing, so an owner can delete the file after the report and
+			// before it is changed to csam. Counted from the decision, storage
+			// keeps it for at most this long, and it needs a hold until then.
+			due := time.Unix(row.ReviewedAt.Int64, 0).Add(storageKeeps)
 			if row.HoldSetAt.Valid || now.After(due) {
 				continue
 			}
@@ -724,6 +726,7 @@ func (s *moderationService) dbReportToCore(r db.Report) *core.Report {
 		report.ReviewedAt = r.ReviewedAt.Int64
 	}
 	report.HoldSetAt = r.HoldSetAt.Int64
+	report.HoldSetBy = r.HoldSetBy.String
 	report.UploaderPubkey = r.UploaderPubkey.String
 	report.UploadedAt = r.UploadedAt.Int64
 	report.BlobSize = r.BlobSize.Int64

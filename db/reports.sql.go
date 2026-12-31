@@ -162,6 +162,27 @@ func (q *Queries) HasCSAMReport(ctx context.Context, blobHash string) (bool, err
 	return has_report, err
 }
 
+const hasCSAMReportSince = `-- name: HasCSAMReportSince :one
+SELECT EXISTS(
+    SELECT 1 FROM reports r
+    WHERE lower(r.blob_hash) = $1 AND r.reason = 'csam' AND r.status <> 'dismissed' AND r.created_at >= $2
+) AS reported
+`
+
+type HasCSAMReportSinceParams struct {
+	BlobHash  string
+	CreatedAt int64
+}
+
+// A csam report that was not dismissed and was made at or after $2: what an
+// overdue removal must never pass over.
+func (q *Queries) HasCSAMReportSince(ctx context.Context, arg HasCSAMReportSinceParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasCSAMReportSince, arg.BlobHash, arg.CreatedAt)
+	var reported bool
+	err := row.Scan(&reported)
+	return reported, err
+}
+
 const hasPendingCSAMReport = `-- name: HasPendingCSAMReport :one
 SELECT EXISTS(
     SELECT 1 FROM reports r WHERE lower(r.blob_hash) = $1 AND r.reason = 'csam' AND r.status = 'pending'
@@ -235,7 +256,7 @@ SELECT id, status, created_at, reviewed_at, hold_set_at,
 FROM reports
 WHERE (reason = 'csam' AND status = 'pending')
    OR (status = 'preserved' AND reviewed_at > $1)
-ORDER BY id
+ORDER BY (status = 'preserved') DESC, id
 LIMIT 1000
 `
 

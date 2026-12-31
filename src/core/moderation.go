@@ -92,7 +92,8 @@ type Report struct {
 	ReviewedBy     string
 	CreatedAt      int64
 	ReviewedAt     int64
-	HoldSetAt      int64 // when a storage hold was recorded, for a preserved report
+	HoldSetAt      int64  // when a storage hold was recorded, for a preserved report
+	HoldSetBy      string // who recorded it
 	// Taken when the report entered the csam category; empty otherwise.
 	UploaderPubkey string
 	UploadedAt     int64

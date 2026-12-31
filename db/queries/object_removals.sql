@@ -4,6 +4,11 @@ INSERT INTO object_removals (hash, since, token, overdue)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (hash) DO UPDATE SET token = excluded.token, overdue = excluded.overdue;
 
+-- name: GetObjectRemovalSince :one
+SELECT since
+FROM object_removals
+WHERE hash = $1;
+
 -- name: GetObjectRemovalToken :one
 SELECT token
 FROM object_removals
@@ -26,7 +31,10 @@ SELECT o.hash, o.overdue
 FROM object_removals o
 WHERE o.since <= $1
   AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = o.hash AND rb.reason = 'csam')
-  AND (o.overdue OR NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed'))
+  -- An overdue removal passes over only the reports made before it was first
+  -- tried; a report made after that is new evidence and holds it back.
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed'
+                  AND (NOT o.overdue OR r.created_at >= o.since))
 ORDER BY o.attempts, o.since
 LIMIT $2;
 
@@ -35,7 +43,10 @@ LIMIT $2;
 SELECT COUNT(*) AS pending, CAST(COALESCE(MIN(o.since), 0) AS BIGINT) AS oldest
 FROM object_removals o
 WHERE NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = o.hash AND rb.reason = 'csam')
-  AND (o.overdue OR NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed'));
+  -- An overdue removal passes over only the reports made before it was first
+  -- tried; a report made after that is new evidence and holds it back.
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed'
+                  AND (NOT o.overdue OR r.created_at >= o.since));
 
 -- name: ListObjectRemovalHashes :many
 SELECT hash

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/metrics"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"sync"
@@ -230,6 +231,9 @@ func TestHeldDeletion_OperatorLimit(t *testing.T) {
 		mod, err := NewModerationService(queries, blobs, nil, zap.NewNop())
 		require.NoError(t, err)
 		report, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
+		require.NoError(t, err)
+		// Made well before the delete is carried out, as an overdue one is.
+		_, err = database.Exec(`UPDATE reports SET created_at = created_at - 200000`)
 		require.NoError(t, err)
 		_, err = blobs.DeleteReference(ctx, rmAlice, rmHash)
 		require.NoError(t, err)
@@ -473,7 +477,9 @@ func TestStorageHold_ReminderUntilRecordedOrOver(t *testing.T) {
 	require.ErrorIs(t, mod.RecordStorageHold(ctx, report.ID, "m"), core.ErrReportNotPreserved)
 	_, err = mod.ActionReport(ctx, report.ID, core.ReportActionRemoved, "m")
 	require.NoError(t, err)
-	require.Equal(t, float64(report.CreatedAt+14*86400), due())
+	decided, err := mod.GetReport(ctx, report.ID)
+	require.NoError(t, err)
+	require.Equal(t, float64(decided.ReviewedAt+14*86400), due())
 
 	const day = 86400
 	set := func(created, reviewed int64) {
@@ -482,9 +488,14 @@ func TestStorageHold_ReminderUntilRecordedOrOver(t *testing.T) {
 	}
 	now := time.Now().Unix()
 	set(now-13*day, now-12*day)
-	require.Equal(t, float64(now+day), due(), "still there on day 13")
-	set(now-15*day, now-13*day)
+	require.Equal(t, float64(now+2*day), due(), "counted from the decision, not the filing")
+	set(now-16*day, now-15*day)
 	require.Zero(t, due(), "over: storage has let go of it")
+	// Filed as something else three weeks ago, changed to csam and decided
+	// today: the owner may have deleted it in between, which nothing held
+	// back, so storage may keep it for 14 more days and it needs a reminder.
+	set(now-21*day, now)
+	require.Equal(t, float64(now+14*day), due(), "a report older than 14 days, decided today")
 
 	set(now-2*day, now-day/2)
 	require.NotZero(t, due())
@@ -515,4 +526,26 @@ func TestDeleteOwnerlessBlob_RefusesAnUndecidedReport(t *testing.T) {
 	_, err = queries.DeleteOwnerlessBlob(ctx, rmHash)
 	require.ErrorIs(t, err, sql.ErrNoRows)
 	require.Equal(t, 1, countRows(t, database, "blobs"))
+}
+
+// A flood of open reports must not push a preserved one out of the bounded
+// alert list: preserved ones come first.
+func TestListCSAMAlerts_PreservedFirst(t *testing.T) {
+	database, queries, _, blobs := removalEnv(t)
+	ctx := context.Background()
+	mod, err := NewModerationService(queries, blobs, nil, zap.NewNop())
+	require.NoError(t, err)
+	for i := 0; i < 3; i++ {
+		_, err := mod.CreateReport(ctx, "", fmt.Sprintf("%064x", i+1), "", core.ReportReasonCSAM, "")
+		require.NoError(t, err)
+	}
+	last, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
+	require.NoError(t, err)
+	_, err = mod.ActionReport(ctx, last.ID, core.ReportActionRemoved, "m")
+	require.NoError(t, err)
+	rows, err := queries.ListCSAMAlerts(ctx, sql.NullInt64{Int64: time.Now().Add(-storageKeeps).Unix(), Valid: true})
+	require.NoError(t, err)
+	require.Len(t, rows, 4)
+	require.Equal(t, last.ID, rows[0].ID, "the preserved report, filed last, is listed first")
+	_ = database
 }

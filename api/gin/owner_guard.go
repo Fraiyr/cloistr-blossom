@@ -10,10 +10,21 @@ import (
 	clerrors "git.aegis-hq.xyz/coldforge/cloistr-common/errors"
 )
 
-// ownerOnly guards what changes a file's extras or makes the server work on it:
-// subtitles, conversion, pins and torrents. The signed token must name this
-// very file, and the caller must own it. It runs after nostrAuthMiddleware.
+// ownerOnly guards what makes the server work on a file (conversion): the
+// signed token must name this very file, and the caller must own it. It runs
+// after nostrAuthMiddleware.
 func ownerOnly(services core.Services) gin.HandlerFunc {
+	return ownerGuard(services, false)
+}
+
+// stewardOnly guards what changes a file's extras for everybody: subtitles,
+// pin and torrent. Owning the same bytes is not enough, since anybody can
+// upload a public file again; only the steward may (see BlobStorage.Steward).
+func stewardOnly(services core.Services) gin.HandlerFunc {
+	return ownerGuard(services, true)
+}
+
+func ownerGuard(services core.Services, steward bool) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		hash := ctx.Param("hash")
 		if !sha256Regex.MatchString(hash) || hash != strings.ToLower(hash) {
@@ -32,6 +43,17 @@ func ownerOnly(services core.Services) gin.HandlerFunc {
 		}
 		if !exists {
 			clerrors.NotFound(clerrors.CodeResourceNotFound, core.ErrBlobNotFound.Error()).Abort(ctx)
+			return
+		}
+		if steward {
+			who, err := services.Blob().Steward(ctx.Request.Context(), hash)
+			if err != nil {
+				abortLookupUnavailable(ctx)
+				return
+			}
+			if who == "" || who != ctx.GetString("pk") {
+				clerrors.Forbidden(clerrors.CodeAccessDenied, "only the file's first uploader, or its oldest owner once they have deleted it, can change this").Abort(ctx)
+			}
 			return
 		}
 		owns, err := services.Blob().HasReference(ctx.Request.Context(), ctx.GetString("pk"), hash)

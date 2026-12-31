@@ -46,6 +46,14 @@ UPDATE reports
 SET reason = 'csam'
 WHERE id = $1 AND status = 'pending';
 
+-- name: HasCSAMReportSince :one
+-- A csam report that was not dismissed and was made at or after $2: what an
+-- overdue removal must never pass over.
+SELECT EXISTS(
+    SELECT 1 FROM reports r
+    WHERE lower(r.blob_hash) = $1 AND r.reason = 'csam' AND r.status <> 'dismissed' AND r.created_at >= $2
+) AS reported;
+
 -- name: HasCSAMReport :one
 -- True while any report that was not dismissed puts the file in this category,
 -- so acting on a sibling report about the same file cannot delete it.
@@ -95,7 +103,7 @@ SELECT id, status, created_at, reviewed_at, hold_set_at,
 FROM reports
 WHERE (reason = 'csam' AND status = 'pending')
    OR (status = 'preserved' AND reviewed_at > $1)
-ORDER BY id
+ORDER BY (status = 'preserved') DESC, id
 LIMIT 1000;
 
 -- name: SetReportHold :execrows

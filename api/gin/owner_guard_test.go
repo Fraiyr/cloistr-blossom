@@ -53,5 +53,28 @@ func TestSubtitles_OwnerOnlyAndLimited(t *testing.T) {
 	big := vtt + strings.Repeat("x", maxSubtitleBytes)
 	require.Equal(t, http.StatusRequestEntityTooLarge, e.as(e.alice, "upload", http.MethodPut, path+"de", []byte(big)).Code)
 	require.Equal(t, http.StatusBadRequest, e.as(e.alice, "upload", http.MethodPut, path+"not_a_language", []byte(vtt)).Code)
-	require.Equal(t, http.StatusOK, e.as(e.bob, "delete", http.MethodDelete, path+"en", nil).Code, "every owner may")
+	require.Equal(t, http.StatusForbidden, e.as(e.bob, "delete", http.MethodDelete, path+"en", nil).Code, "a later owner may not while the first uploader owns it")
+	// Once the first uploader has deleted it, the oldest remaining owner may.
+	require.Equal(t, http.StatusOK, e.as(e.alice, "delete", http.MethodDelete, "/"+e.hash, nil).Code)
+	require.Equal(t, http.StatusOK, e.as(e.bob, "delete", http.MethodDelete, path+"en", nil).Code, "the oldest owner after the first uploader left")
+}
+
+// Anybody can download a public file and upload it again, which makes them an
+// owner. That must not let them change what everybody sees of it.
+func TestSteward_AStrangerWhoUploadsTheSameBytesChangesNothingForOthers(t *testing.T) {
+	e := newPreserveEnv(t)
+	const vtt = "WEBVTT\n\n00:00.000 --> 00:01.000\nhello\n"
+	stranger := nostr.GeneratePrivateKey()
+	require.Equal(t, http.StatusOK, e.as(stranger, "upload", http.MethodPut, "/upload", e.data).Code, "now an owner too")
+	for _, c := range []struct{ method, path, action string }{
+		{http.MethodPut, "/" + e.hash + "/subtitles/en", "upload"},
+		{http.MethodDelete, "/" + e.hash + "/subtitles/en", "delete"},
+		{http.MethodPost, "/" + e.hash + "/pin", "upload"},
+		{http.MethodDelete, "/" + e.hash + "/pin", "delete"},
+		{http.MethodPost, "/" + e.hash + "/torrent", "upload"},
+		{http.MethodDelete, "/" + e.hash + "/torrent", "delete"},
+	} {
+		require.Equal(t, http.StatusForbidden, e.as(stranger, c.action, c.method, c.path, []byte(vtt)).Code, "%s %s by a co-owner who came later", c.method, c.path)
+	}
+	require.NotEqual(t, http.StatusForbidden, e.as(stranger, "upload", http.MethodPost, "/"+e.hash+"/transcode", nil).Code, "conversion stays with every owner")
 }

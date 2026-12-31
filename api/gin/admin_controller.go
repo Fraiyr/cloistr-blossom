@@ -51,6 +51,7 @@ type AdminReport struct {
 	CreatedAt      int64  `json:"created_at"`
 	ReviewedAt     int64  `json:"reviewed_at,omitempty"`
 	HoldSetAt      int64  `json:"hold_set_at,omitempty"`
+	HoldSetBy      string `json:"hold_set_by,omitempty"`
 }
 
 // ReportActionRequest is the request body for taking action on a report.
@@ -520,7 +521,12 @@ func adminDashboardHTML(stats AdminStats) string {
                     last.appendChild(b);
                 };
                 if (!withActions) {
-                    const hold = r.hold_set_at ? 'storage hold set ' + new Date(r.hold_set_at * 1000).toLocaleDateString() : 'no storage hold noted yet ';
+                    // Deleted files stay in storage for at most 14 days, counted
+                    // at the latest from when the report was decided.
+                    const latest = new Date(((r.reviewed_at || r.created_at) + 14 * 86400) * 1000).toLocaleDateString();
+                    const hold = r.hold_set_at
+                        ? 'storage hold noted on ' + new Date(r.hold_set_at * 1000).toLocaleString() + ' by ' + (r.hold_set_by || 'unknown') + '. '
+                        : 'no storage hold noted yet. If the file had already been deleted, set the hold today: storage keeps a deleted file for 14 days counted from the delete, not from the report, and then it is gone. When it was deleted is not known here, so that can be any day, at the latest on ' + latest + '. A hold must be set before day 14 and stops expiry for the whole bucket. Files deleted before versioning was switched on are not there at all. ';
                     last.textContent = 'Hidden from everyone, every copy kept; ' + hold;
                     if (!r.hold_set_at) {
                         button('Storage hold is set', 'btn-primary', () => {
@@ -621,6 +627,7 @@ func adminReportFrom(r *core.Report) AdminReport {
 		CreatedAt:      r.CreatedAt,
 		ReviewedAt:     r.ReviewedAt,
 		HoldSetAt:      r.HoldSetAt,
+		HoldSetBy:      r.HoldSetBy,
 	}
 	if r.Reason == core.ReportReasonCSAM || r.Status == core.ReportStatusPreserved {
 		report.BlobURL = ""
@@ -647,7 +654,7 @@ func outcomeMessage(action core.ReportAction, o *core.ReportOutcome) string {
 	var msg string
 	switch {
 	case o.Preserved && o.FileGone:
-		msg = "The file had already been deleted, so there was nothing left to keep here. Ask for a storage hold now: deleted files stay there for 14 days. It cannot be uploaded again."
+		msg = "The file had already been deleted, so there was nothing left to keep here. Ask for a storage hold today: storage keeps a deleted file for 14 days counted from the delete, not from the report, and then it is gone. When it was deleted is not known here, so that can be any day, at the latest 14 days from now. A hold must be set before day 14 and stops expiry for the whole bucket. Files deleted before versioning was switched on are not there at all. It cannot be uploaded again."
 	case o.Preserved:
 		msg = "The file is hidden from everyone and every copy is kept."
 	case o.FileGone:

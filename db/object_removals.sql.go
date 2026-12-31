@@ -43,6 +43,19 @@ func (q *Queries) FinishObjectRemoval(ctx context.Context, arg FinishObjectRemov
 	return err
 }
 
+const getObjectRemovalSince = `-- name: GetObjectRemovalSince :one
+SELECT since
+FROM object_removals
+WHERE hash = $1
+`
+
+func (q *Queries) GetObjectRemovalSince(ctx context.Context, hash string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getObjectRemovalSince, hash)
+	var since int64
+	err := row.Scan(&since)
+	return since, err
+}
+
 const getObjectRemovalToken = `-- name: GetObjectRemovalToken :one
 SELECT token
 FROM object_removals
@@ -147,7 +160,10 @@ SELECT o.hash, o.overdue
 FROM object_removals o
 WHERE o.since <= $1
   AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = o.hash AND rb.reason = 'csam')
-  AND (o.overdue OR NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed'))
+  -- An overdue removal passes over only the reports made before it was first
+  -- tried; a report made after that is new evidence and holds it back.
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed'
+                  AND (NOT o.overdue OR r.created_at >= o.since))
 ORDER BY o.attempts, o.since
 LIMIT $2
 `
@@ -214,7 +230,10 @@ const objectRemovalStats = `-- name: ObjectRemovalStats :one
 SELECT COUNT(*) AS pending, CAST(COALESCE(MIN(o.since), 0) AS BIGINT) AS oldest
 FROM object_removals o
 WHERE NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = o.hash AND rb.reason = 'csam')
-  AND (o.overdue OR NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed'))
+  -- An overdue removal passes over only the reports made before it was first
+  -- tried; a report made after that is new evidence and holds it back.
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed'
+                  AND (NOT o.overdue OR r.created_at >= o.since))
 `
 
 type ObjectRemovalStatsRow struct {
