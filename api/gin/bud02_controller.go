@@ -51,7 +51,7 @@ func uploadBlob(
 			}
 		}(ctx.Request.Body)
 		if err != nil {
-			clerrors.BadRequest(clerrors.CodeInvalidInput, fmt.Sprintf("failed to read request body: %s", err.Error())).Abort(ctx)
+			abortBodyError(ctx, err)
 			return
 		}
 

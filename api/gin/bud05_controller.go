@@ -50,7 +50,7 @@ func uploadMedia(
 		bodyBytes, err := io.ReadAll(ctx.Request.Body)
 		defer ctx.Request.Body.Close()
 		if err != nil {
-			clerrors.BadRequest(clerrors.CodeInvalidInput, fmt.Sprintf("failed to read request body: %s", err.Error())).Abort(ctx)
+			abortBodyError(ctx, err)
 			return
 		}
 

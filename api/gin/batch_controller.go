@@ -91,7 +91,7 @@ func (c *BatchController) BatchUpload(ctx *gin.Context) {
 			releaseFile()
 			releaseFile = nil
 		}
-		r, ok := membudget.ReserveUpload(fileHeader.Size)
+		r, ok := membudget.ReserveFile(fileHeader.Size)
 		if !ok {
 			ctx.Header("Retry-After", "5")
 			clerrors.New(clerrors.CodeServiceUnavailable, "the server is receiving many large files right now; please try again in a few seconds", http.StatusServiceUnavailable).Abort(ctx)

@@ -42,11 +42,19 @@ func TestSmallFilesPassBeside(t *testing.T) {
 // Uploads have a budget of their own: a full upload budget leaves large
 // downloads untouched.
 func TestUploadsDoNotTakeDownloadRoom(t *testing.T) {
-	r, ok := ReserveUpload(1 << 40)
-	if !ok {
-		t.Fatal("one upload alone must get through")
+	var held []func()
+	for {
+		r, ok := uploadsLarge.reserve(2*UploadStep, 0)
+		if !ok {
+			break
+		}
+		held = append(held, r)
 	}
-	defer r()
+	defer func() {
+		for _, r := range held {
+			r()
+		}
+	}()
 	d, ok := ReserveFile(100 << 20)
 	if !ok {
 		t.Fatal("a download waited behind an upload")

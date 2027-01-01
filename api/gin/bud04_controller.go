@@ -2,6 +2,7 @@ package gin
 
 import (
 	"errors"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/membudget"
 
 	clerrors "git.aegis-hq.xyz/coldforge/cloistr-common/errors"
 	"net/http"
@@ -103,6 +104,10 @@ func mirrorBlob(
 		if err != nil {
 			if errors.Is(err, core.ErrBlobUnavailable) {
 				abortLookupUnavailable(ctx)
+				return
+			}
+			if errors.Is(err, membudget.ErrBusy) {
+				abortDownloadsBusy(ctx)
 				return
 			}
 			clerrors.BadRequest(clerrors.CodeInvalidInput, err.Error()).Abort(ctx)

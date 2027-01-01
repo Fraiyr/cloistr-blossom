@@ -557,12 +557,12 @@ func (h *TusHandler) appendBody(ctx *gin.Context, info *core.TusUpload, offset i
 	if n := ctx.Request.ContentLength; n >= 0 && n < chunk {
 		chunk = n
 	}
-	release, ok := membudget.ReserveUpload(chunk)
-	if !ok {
-		return offset, membudget.ErrBusy
+	_ = chunk
+	release, err := startBody(ctx)
+	if err != nil {
+		return offset, err
 	}
 	defer release()
-	watchProgress(ctx)
 	data, err := io.ReadAll(io.LimitReader(ctx.Request.Body, remaining+1))
 	if err != nil {
 		return offset, fmt.Errorf("read chunk: %w", err)
@@ -583,12 +583,12 @@ func (h *TusHandler) matchStoredTail(ctx *gin.Context, info *core.TusUpload, off
 	if n := ctx.Request.ContentLength; n >= 0 && n < chunk {
 		chunk = n
 	}
-	release, ok := membudget.ReserveUpload(chunk)
-	if !ok {
-		return offset, membudget.ErrBusy
+	_ = chunk
+	release, err := startBody(ctx)
+	if err != nil {
+		return offset, err
 	}
 	defer release()
-	watchProgress(ctx)
 	data, err := io.ReadAll(io.LimitReader(ctx.Request.Body, remaining+1))
 	if err != nil {
 		return offset, fmt.Errorf("read chunk: %w", err)
@@ -612,6 +612,8 @@ func chunkErrorStatus(err error) int {
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, membudget.ErrBusy):
 		return http.StatusServiceUnavailable
+	case errors.Is(err, errTooManyUploads):
+		return http.StatusTooManyRequests
 	default:
 		return http.StatusInternalServerError
 	}

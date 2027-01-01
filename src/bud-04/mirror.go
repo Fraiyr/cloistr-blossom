@@ -117,7 +117,7 @@ func fetchSource(ctx context.Context, blobUrl url.URL, maxBytes int) ([]byte, er
 	}
 	release, ok := membudget.ReserveFile(need)
 	if !ok {
-		return nil, fmt.Errorf("%w: %w", ErrSourceFetch, membudget.ErrBusy)
+		return nil, fmt.Errorf("fetch from source: %w", membudget.ErrBusy)
 	}
 	context.AfterFunc(ctx, release)
 	body, err := io.ReadAll(io.LimitReader(res.Body, int64(max(maxBytes, 0))+1))
