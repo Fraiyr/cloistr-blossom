@@ -86,3 +86,26 @@ func TestManyLargeUploadsAtOnceAllFinish(t *testing.T) {
 		t.Errorf("%d bytes still held after all uploads ended", b.used)
 	}
 }
+
+// A body of unknown length claims the maximum only until it was read whole.
+func TestUnknownLengthStopsClaimingAtItsEnd(t *testing.T) {
+	b := newStepBudget(8 * UploadStep) // room for 4 MB
+	a, c := b.start(4<<20), b.start(4<<20)
+	if !a.grow(1<<20, 0) {
+		t.Fatal("first step refused")
+	}
+	if c.grow(4<<20, 0) {
+		t.Fatal("more than there is was given")
+	}
+	done := make(chan bool)
+	go func() { done <- c.grow(3<<20, 5*time.Second) }()
+	select {
+	case <-done:
+		t.Fatal("room was given that the first may still need")
+	case <-time.After(50 * time.Millisecond):
+	}
+	a.Done()
+	if !<-done {
+		t.Fatal("still waiting for an upload that was read whole")
+	}
+}

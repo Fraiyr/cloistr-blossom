@@ -116,7 +116,12 @@ func startBody(ctx *gin.Context, limit int64) (release func(), err error) {
 		limit:      limit,
 		room:       membudget.StartUpload(most),
 	}
-	ctx.Request.Body = body
+	if ctx.Request.Body != http.NoBody {
+		// net/http clears the time limit when a body ends, but an empty one
+		// never ends: the limit would stay and cut the request off while it
+		// is being worked on.
+		ctx.Request.Body = body
+	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -237,13 +242,18 @@ func (b *budgetBody) Read(p []byte) (int, error) {
 	if !b.room.Grow(b.got) {
 		return n, membudget.ErrBusy
 	}
+	if errors.Is(err, io.EOF) {
+		b.room.Done()
+	}
 	return n, err
 }
 
 // watchProgress keeps a body moving without a budget of its own (the batch
 // upload form: its files reserve one by one).
 func watchProgress(ctx *gin.Context) {
-	ctx.Request.Body = progressBody{ReadCloser: ctx.Request.Body, clock: newBodyClock(ctx)}
+	if ctx.Request.Body != http.NoBody { // see startBody
+		ctx.Request.Body = progressBody{ReadCloser: ctx.Request.Body, clock: newBodyClock(ctx)}
+	}
 }
 
 type progressBody struct {
