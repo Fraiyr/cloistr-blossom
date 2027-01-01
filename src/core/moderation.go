@@ -29,6 +29,9 @@ var (
 	// ErrNotAnOwner is returned when a ban names a key that never owned the
 	// reported file.
 	ErrNotAnOwner = errors.New("a key to ban is not an owner of the reported file")
+	// ErrReportNotPreserved is returned when a storage hold is recorded for a
+	// report that is not preserved.
+	ErrReportNotPreserved = errors.New("only a preserved report has a storage hold")
 	// ErrReportNotPending is returned when a report already acted on would be
 	// moved to another category.
 	ErrReportNotPending = errors.New("only a pending report can change category")
@@ -89,6 +92,8 @@ type Report struct {
 	ReviewedBy     string
 	CreatedAt      int64
 	ReviewedAt     int64
+	HoldSetAt      int64  // when a storage hold was recorded, for a preserved report
+	HoldSetBy      string // who recorded it
 	// Taken when the report entered the csam category; empty otherwise.
 	UploaderPubkey string
 	UploadedAt     int64
@@ -217,6 +222,10 @@ type ModerationService interface {
 	// OwnerDeletions lists the deletes of the reported file by its owners since
 	// it was reported, those taken back included.
 	OwnerDeletions(ctx context.Context, reportID int32) ([]OwnerDeletion, error)
+
+	// RecordStorageHold notes that the storage hold for a preserved report is
+	// set, which ends the reminder.
+	RecordStorageHold(ctx context.Context, id int32, by string) error
 
 	// RefreshReportMetrics updates the metrics the report alerts are built on.
 	RefreshReportMetrics(ctx context.Context) error

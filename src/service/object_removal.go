@@ -33,7 +33,7 @@ func deleteRecord(ctx context.Context, database *sql.DB, queries *db.Queries, ha
 	if err != nil || !deleted {
 		return false, err
 	}
-	if err := noteRemoval(ctx, q, hash); err != nil {
+	if err := noteRemoval(ctx, q, hash, false); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -42,9 +42,9 @@ func deleteRecord(ctx context.Context, database *sql.DB, queries *db.Queries, ha
 	return true, nil
 }
 
-func noteRemoval(ctx context.Context, q *db.Queries, hash string) error {
+func noteRemoval(ctx context.Context, q *db.Queries, hash string, overdue bool) error {
 	now := time.Now()
-	if err := q.NoteObjectRemoval(ctx, db.NoteObjectRemovalParams{Hash: hash, Since: now.Unix(), Token: now.UnixNano()}); err != nil {
+	if err := q.NoteObjectRemoval(ctx, db.NoteObjectRemovalParams{Hash: hash, Since: now.Unix(), Token: now.UnixNano(), Overdue: overdue}); err != nil {
 		return fmt.Errorf("note object removal: %w", err)
 	}
 	return nil
@@ -78,7 +78,7 @@ func removeObject(ctx context.Context, database *sql.DB, queries *db.Queries, st
 	kept, err := takeAway(ctx, database, queries, store, hash, overdue)
 	if err != nil {
 		if !listed { // a failed save has no record whose delete listed it
-			if noteErr := noteRemoval(ctx, queries, hash); noteErr != nil {
+			if noteErr := noteRemoval(ctx, queries, hash, overdue); noteErr != nil {
 				return errors.Join(err, noteErr)
 			}
 		}
@@ -93,6 +93,29 @@ func removeObject(ctx context.Context, database *sql.DB, queries *db.Queries, st
 		}
 	}
 	return nil
+}
+
+// overdueEvidence is what an overdue removal must still leave alone: preserved
+// evidence, and any csam report made since the removal was first tried. Only
+// the undecided reports that made it overdue are passed over; a report that
+// came later, while the store refused and the bytes were still there, is new
+// evidence.
+func overdueEvidence(ctx context.Context, q *db.Queries, hash string) (bool, error) {
+	preserved, err := q.IsHashPreserved(ctx, hash)
+	if err != nil || preserved {
+		return preserved, err
+	}
+	since, err := q.GetObjectRemovalSince(ctx, hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		since = time.Now().Unix()
+	} else if err != nil {
+		return false, fmt.Errorf("read object removal: %w", err)
+	}
+	reported, err := q.HasCSAMReportSince(ctx, db.HasCSAMReportSinceParams{BlobHash: hash, CreatedAt: since})
+	if err != nil {
+		return false, fmt.Errorf("check csam reports: %w", err)
+	}
+	return reported, nil
 }
 
 // takeAway does the removal itself. kept means it left evidence in place.
@@ -114,7 +137,7 @@ func takeAway(ctx context.Context, database *sql.DB, queries *db.Queries, store 
 	}
 	evidence := false
 	if overdue {
-		evidence, err = q.IsHashPreserved(ctx, hash)
+		evidence, err = overdueEvidence(ctx, q, hash)
 	} else {
 		evidence, err = isEvidence(ctx, q, hash)
 	}
@@ -139,6 +162,9 @@ func takeAway(ctx context.Context, database *sql.DB, queries *db.Queries, store 
 
 const (
 	removalBatch = 500
+	// maxRefusals failures in a row end a pass: with the store down, each one
+	// can take its full time limit. Everything is on the list for the next.
+	maxRefusals = 5
 	// removalGrace leaves a delete that is being carried out right now alone.
 	removalGrace = 5 * time.Minute
 )
@@ -153,11 +179,16 @@ func (r *blobService) retryObjectRemovals(ctx context.Context) (done int, err er
 		return 0, fmt.Errorf("list object removals: %w", err)
 	}
 	var failed error
-	for _, hash := range due {
-		if err := removeObject(ctx, r.db, r.queries, r.storage, hash, false); err != nil {
+	inARow := 0
+	for _, d := range due {
+		if err := removeObject(ctx, r.db, r.queries, r.storage, d.Hash, d.Overdue); err != nil {
 			failed = errors.Join(failed, err)
+			if inARow++; inARow == maxRefusals {
+				return done, fmt.Errorf("object storage refuses, stopped early: %w", failed)
+			}
 			continue
 		}
+		inARow = 0
 		done++
 	}
 	return done, failed
@@ -168,7 +199,7 @@ func (r *blobService) leftBehind(ctx context.Context, hash string) error {
 	if _, err := r.queries.GetStoredBlobMeta(ctx, hash); !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	return noteRemoval(ctx, r.queries, hash)
+	return noteRemoval(ctx, r.queries, hash, false)
 }
 
 // RefreshObjectRemovalMetrics sets the figures the alert on unfinished deletes

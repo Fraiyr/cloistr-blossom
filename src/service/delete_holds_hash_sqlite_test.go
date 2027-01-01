@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"io"
 	"testing"
 	"time"
@@ -145,6 +147,7 @@ func TestSave_OnlyAFewWriteAtOnce(t *testing.T) {
 	for i := 0; i < maxConcurrentSaves; i++ {
 		blobs.saveSlots <- struct{}{} // busy elsewhere
 	}
+	busy := testutil.ToFloat64(metrics.SavesBusy)
 	done := make(chan error, 1)
 	go func() { _, err := saveRm(context.Background(), blobs, rmAlice); done <- err }()
 	select {
@@ -158,6 +161,7 @@ func TestSave_OnlyAFewWriteAtOnce(t *testing.T) {
 	select {
 	case err := <-done:
 		require.ErrorIs(t, err, core.ErrBlobUnavailable, "it gives up after a short wait")
+		require.Equal(t, busy+1, testutil.ToFloat64(metrics.SavesBusy), "counted, for the alert")
 	case <-time.After(saveSlotWait + 5*time.Second):
 		t.Fatal("the save waited without end")
 	}

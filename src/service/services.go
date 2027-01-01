@@ -630,6 +630,15 @@ func mediaMirrorConfigFromYAML(conf *config.Config) core.MediaMirrorConfig {
 	if m.MaxFetchesPerMinute > 0 {
 		cfg.MaxFetchesPerMinute = m.MaxFetchesPerMinute
 	}
+	if m.MaxFetchesPerHostPerMinute > 0 {
+		cfg.MaxFetchesPerHostPerMinute = m.MaxFetchesPerHostPerMinute
+	}
+	if m.ResizeTo > 0 {
+		cfg.ResizeTo = m.ResizeTo
+	}
+	if m.ResizeWorkers > 0 {
+		cfg.ResizeWorkers = m.ResizeWorkers
+	}
 	if m.CacheMaxBytes > 0 {
 		cfg.CacheMaxBytes = m.CacheMaxBytes
 	}

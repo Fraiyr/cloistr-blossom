@@ -53,7 +53,9 @@ CREATE TABLE IF NOT EXISTS reports
     uploader_pubkey TEXT,
     uploaded_at     BIGINT,
     blob_size       BIGINT,
-    blob_type       TEXT
+    blob_type       TEXT,
+    hold_set_at     BIGINT,
+    hold_set_by     TEXT
 );
 
 CREATE TABLE IF NOT EXISTS blocklist
@@ -287,5 +289,6 @@ CREATE TABLE IF NOT EXISTS object_removals (
     since      BIGINT NOT NULL,
     token      BIGINT NOT NULL,
     attempts   BIGINT NOT NULL DEFAULT 0,
-    last_error TEXT
+    last_error TEXT,
+    overdue    BOOLEAN NOT NULL DEFAULT FALSE
 );

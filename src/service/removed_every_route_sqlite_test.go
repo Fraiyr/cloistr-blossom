@@ -137,4 +137,8 @@ func TestMirror_RefusesRemovedHash(t *testing.T) {
 	_, err := svc.get(t, srv.URL+"/removed.png")
 	require.Error(t, err, "a removed image must not be served by the mirror")
 	requireNotStored(t, svc.blobs, hash)
+	// Nor a shrunk copy of it, which has a hash of its own.
+	var stored int
+	require.NoError(t, svc.blobs.(*blobService).db.QueryRow(`SELECT COUNT(*) FROM blobs`).Scan(&stored))
+	require.Zero(t, stored, "nothing made from a removed file may be stored")
 }

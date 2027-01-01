@@ -181,6 +181,7 @@ func SetupRoutes(
 		"/:hash/transcode",
 		nostrAuthMiddleware("upload", log),
 		refuseRemoved,
+		ownerOnly(services),
 		startTranscode(services),
 	)
 	r.GET(
@@ -221,12 +222,14 @@ func SetupRoutes(
 		"/:hash/pin",
 		nostrAuthMiddleware("upload", log),
 		refuseRemoved,
+		stewardOnly(services),
 		pinBlob(services),
 	)
 	r.DELETE(
 		"/:hash/pin",
 		nostrAuthMiddleware("delete", log),
 		refuseRemoved,
+		stewardOnly(services),
 		unpinBlob(services),
 	)
 	r.GET(
@@ -240,6 +243,7 @@ func SetupRoutes(
 		"/:hash/subtitles/:lang",
 		nostrAuthMiddleware("upload", log),
 		refuseRemoved,
+		stewardOnly(services),
 		addSubtitle(services),
 	)
 	r.GET(
@@ -256,6 +260,7 @@ func SetupRoutes(
 		"/:hash/subtitles/:lang",
 		nostrAuthMiddleware("delete", log),
 		refuseRemoved,
+		stewardOnly(services),
 		deleteSubtitle(services),
 	)
 
@@ -264,6 +269,7 @@ func SetupRoutes(
 		"/:hash/torrent",
 		nostrAuthMiddleware("upload", log),
 		refuseRemoved,
+		stewardOnly(services),
 		generateTorrent(services, cdnBaseUrl),
 	)
 	r.GET(
@@ -275,6 +281,7 @@ func SetupRoutes(
 		"/:hash/torrent",
 		nostrAuthMiddleware("delete", log),
 		refuseRemoved,
+		stewardOnly(services),
 		deleteTorrent(services),
 	)
 

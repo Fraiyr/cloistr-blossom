@@ -62,6 +62,12 @@ func (f *removalFixture) stored(t *testing.T) bool {
 	return exists
 }
 
+// putObject stores bytes under rmHash with no record, as a removal leaves them.
+func (f *removalFixture) putObject(t *testing.T) {
+	t.Helper()
+	require.NoError(t, f.store.Put(context.Background(), rmHash, strings.NewReader("evidence"), 8))
+}
+
 // later makes what is on the list old enough for the hourly pass.
 func (f *removalFixture) later(t *testing.T) {
 	t.Helper()
@@ -191,10 +197,10 @@ func TestRetry_LeavesEvidenceAlone(t *testing.T) {
 func TestFinish_OnlyTheRemovalThatWasDone(t *testing.T) {
 	_, q, _, _ := removalEnv(t)
 	ctx := context.Background()
-	require.NoError(t, noteRemoval(ctx, q, rmHash))
+	require.NoError(t, noteRemoval(ctx, q, rmHash, false))
 	first, err := q.GetObjectRemovalToken(ctx, rmHash)
 	require.NoError(t, err)
-	require.NoError(t, noteRemoval(ctx, q, rmHash))
+	require.NoError(t, noteRemoval(ctx, q, rmHash, false))
 	require.NoError(t, q.FinishObjectRemoval(ctx, db.FinishObjectRemovalParams{Hash: rmHash, Token: first}))
 	_, err = q.GetObjectRemovalToken(ctx, rmHash)
 	require.NoError(t, err, "still to do")
@@ -239,8 +245,11 @@ func TestOrphans_ReportsEachKindAndChangesNothing(t *testing.T) {
 	put(h("interrupted save"))
 	put("hls/" + h("deleted video") + "/master.m3u8")
 	put(h("delete still to do"))
-	require.NoError(t, noteRemoval(ctx, q, h("delete still to do")))
+	require.NoError(t, noteRemoval(ctx, q, h("delete still to do"), false))
 	put("tus-abc-0-ff")
+	put(h("copied from another server"))
+	_, err = database.Exec(`INSERT INTO federated_blobs (hash, size, mime_type, status, discovered_at, last_seen_at) VALUES ($1, 5, 'text/plain', 'mirrored', 1, 1)`, h("copied from another server"))
+	require.NoError(t, err)
 	put("something-else")
 	old := time.Now().Add(-48 * time.Hour)
 	require.NoError(t, filepath.WalkDir(dir, func(p string, _ os.DirEntry, err error) error {
@@ -257,7 +266,8 @@ func TestOrphans_ReportsEachKindAndChangesNothing(t *testing.T) {
 
 	r, err := (&gcService{rawDB: database, queries: q, storage: local, log: zap.NewNop()}).Orphans(ctx)
 	require.NoError(t, err)
-	require.EqualValues(t, 8, r.Objects)
+	require.EqualValues(t, 9, r.Objects)
+	require.EqualValues(t, 1, r.Federated)
 	require.EqualValues(t, 1, r.Young)
 	require.EqualValues(t, 1, r.Unknown)
 	require.Equal(t, core.ObjectCount{Count: 1, Bytes: 5, Hashes: []string{h("delete still to do")}}, r.Removals)
@@ -269,4 +279,118 @@ func TestOrphans_ReportsEachKindAndChangesNothing(t *testing.T) {
 	again, err := (&gcService{rawDB: database, queries: q, storage: local, log: zap.NewNop()}).Orphans(ctx)
 	require.NoError(t, err)
 	require.Equal(t, r, again, "nothing was changed")
+}
+
+// With a limit set by the operator, a delete goes through although its report
+// is undecided, and must do so on the retry as well.
+func TestRetry_RemembersThatADeleteWasOverdue(t *testing.T) {
+	database, _, _, _ := removalEnv(t)
+	f := newRemovalFixture(t, database)
+	f.blobs.setUndecidedReportLimit(24 * time.Hour)
+	ctx := context.Background()
+	mod, err := NewModerationService(f.q, f.blobs, nil, zap.NewNop())
+	require.NoError(t, err)
+	_, err = saveRm(ctx, f.blobs, rmAlice)
+	require.NoError(t, err)
+	_, err = mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
+	require.NoError(t, err)
+	_, err = f.blobs.DeleteReference(ctx, rmAlice, rmHash)
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE blob_references SET deleted_at = 1`)
+	require.NoError(t, err)
+	// Made well before the removal is first tried, as an overdue one is.
+	_, err = database.Exec(`UPDATE reports SET created_at = created_at - 200000`)
+	require.NoError(t, err)
+	f.store.stuck = true
+	_, err = f.blobs.CarryOutHeldDeletions(ctx)
+	require.NoError(t, err)
+	require.True(t, f.stored(t))
+	f.store.stuck = false
+	f.later(t)
+	n, err := f.blobs.retryObjectRemovals(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.False(t, f.stored(t))
+	require.Zero(t, countRows(t, database, "object_removals"))
+}
+
+// Each refusal can take its full time limit.
+func TestRetry_StopsWhenTheStoreRefusesEverything(t *testing.T) {
+	database, _, _, _ := removalEnv(t)
+	f := newRemovalFixture(t, database)
+	ctx := context.Background()
+	for i := 0; i < 3*maxRefusals; i++ {
+		require.NoError(t, noteRemoval(ctx, f.q, hashOf([]byte{byte(i)}), false))
+	}
+	f.later(t)
+	f.store.stuck = true
+	n, err := f.blobs.retryObjectRemovals(ctx)
+	require.ErrorContains(t, err, "stopped early")
+	require.Zero(t, n)
+	var tried int
+	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM object_removals WHERE attempts > 0`).Scan(&tried))
+	require.Equal(t, maxRefusals, tried)
+	f.store.stuck = false
+	n, err = f.blobs.retryObjectRemovals(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 3*maxRefusals, n, "and all are done once it answers")
+}
+
+// No limit is set. A held delete is carried out after its report was
+// dismissed, the store refuses, then a NEW csam report comes before the retry:
+// the bytes are new evidence and must stay. (cloistr-audit's probe.)
+func TestRetry_ANewReportBeforeTheRetryKeepsTheBytes(t *testing.T) {
+	database, _, _, _ := removalEnv(t)
+	f := newRemovalFixture(t, database)
+	ctx := context.Background()
+	mod, err := NewModerationService(f.q, f.blobs, nil, zap.NewNop())
+	require.NoError(t, err)
+	_, err = saveRm(ctx, f.blobs, rmAlice)
+	require.NoError(t, err)
+	r1, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
+	require.NoError(t, err)
+	_, err = f.blobs.DeleteReference(ctx, rmAlice, rmHash)
+	require.NoError(t, err)
+	f.store.stuck = true
+	require.NoError(t, mod.ReviewReport(ctx, r1.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+	_, _ = f.blobs.CarryOutHeldDeletions(ctx)
+	require.Equal(t, 1, countRows(t, database, "object_removals"), "the refused removal is on the list")
+	_, err = mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "new evidence")
+	require.NoError(t, err)
+	f.store.stuck = false
+	f.later(t)
+	_, err = f.blobs.retryObjectRemovals(ctx)
+	require.NoError(t, err)
+	require.True(t, f.stored(t), "the bytes are evidence of the new report")
+}
+
+// With a limit set, an overdue removal passes over the undecided report it
+// was overdue for, but never one made after it was first tried.
+func TestRetry_OverduePassesOverOnlyOlderReports(t *testing.T) {
+	database, _, _, _ := removalEnv(t)
+	f := newRemovalFixture(t, database)
+	ctx := context.Background()
+	mod, err := NewModerationService(f.q, f.blobs, nil, zap.NewNop())
+	require.NoError(t, err)
+	_, err = mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "old, undecided")
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE reports SET created_at = created_at - 100`)
+	require.NoError(t, err)
+	_, err = database.Exec(`INSERT INTO object_removals (hash, since, token, overdue) VALUES ($1, $2, 1, TRUE)`, rmHash, time.Now().Add(-time.Hour).Unix())
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE reports SET created_at = $1`, time.Now().Add(-2*time.Hour).Unix())
+	require.NoError(t, err)
+	f.putObject(t)
+	_, err = f.blobs.retryObjectRemovals(ctx)
+	require.NoError(t, err)
+	require.False(t, f.stored(t), "only the old undecided report: carried out")
+
+	_, err = database.Exec(`INSERT INTO object_removals (hash, since, token, overdue) VALUES ($1, $2, 2, TRUE)`, rmHash, time.Now().Add(-time.Hour).Unix())
+	require.NoError(t, err)
+	f.putObject(t)
+	_, err = mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "new")
+	require.NoError(t, err)
+	_, err = f.blobs.retryObjectRemovals(ctx)
+	require.NoError(t, err)
+	require.True(t, f.stored(t), "a report made after the first try holds it back")
 }

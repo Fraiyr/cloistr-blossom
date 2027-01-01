@@ -98,18 +98,38 @@ Authorization: Nostr <base64 kind-24242 event, t=mirror>
 
 200 OK
 {
-  "signed":   [{"source": "https://host.example/blobcatpeek.png",
-                "url": "/media/mirror?u=<base64url>&s=<sig>",
-                "expires_at": 0}],
+  "signed":   [{"source": "https://Host.example:443/blobcatpeek.png",
+                "canonical": "https://host.example/blobcatpeek.png",
+                "url": "/media/mirror?u=<base64url>&s=<sig>"}],
   "rejected": [{"source": "file:///etc/passwd", "reason": "invalid_url"}]
 }
 ```
+
+`source` is always the URL exactly as you sent it, in `signed` and in
+`rejected`, so look answers up by your own input. `canonical` is the normalised
+form the signature covers (lower-case scheme and host, default port dropped,
+`/` for an empty path); inputs that share it share one link and one cache
+entry. Every distinct input gets its own entry; only exact repeats collapse.
+
+`expires_at` is left out when links do not expire (the default,
+`signature_ttl: 0`). Treat a missing or `0` value as "never expires", not as
+"already expired", or you will re-sign on every render.
 
 Then render `<img src="https://blossom.cloistr.xyz{url}">`.
 
 A bad URL rejects that URL, not the batch: an emoji set published by a stranger
 routinely contains one broken entry, and failing the whole request over it would
 leave the user with no images — the problem this feature exists to solve.
+
+#### What is served
+
+Not the remote bytes as they are. Every still picture is scaled down to fit
+256 px a side (`resize_to`) and re-encoded as PNG, which also strips its
+metadata. A small animated image (at most 1 MiB) that already fits is served
+unchanged so that animated emoji keep moving; a larger animated GIF is served
+as its first frame, and a larger animated WebP is refused. Inputs may be up to
+5 MiB and 12 megapixels; a JPEG with more than 30 scans is refused. A file on the removed list is refused on its original
+bytes, so no shrunk copy of it can be made.
 
 #### Failure responses
 
@@ -121,7 +141,7 @@ debugging it learns nothing.
 |--------|------|---------|---------------|
 | 415 | `MIRROR_REFUSED` | We fetched and said no (too large, wrong type, too many pixels, blocked address) | Show a "not available" placeholder. **Permanent** — do not retry |
 | 502 | `MIRROR_UNREACHABLE` | The remote host did not answer (DNS, timeout, HTTP error) | **Transient** — retry after `Retry-After` |
-| 503 | `MIRROR_BUSY` | The server has started its limit of new remote fetches this minute (`max_fetches_per_minute`); never cached | **Transient** — retry the same link after `Retry-After` (60s) |
+| 503 | `MIRROR_BUSY` | The server has started its limit of new remote fetches this minute (`max_fetches_per_minute`, or `max_fetches_per_host_per_minute` for that host), or every resize slot stayed busy for 5 s; never cached | **Transient** — retry the same link after `Retry-After` (60s) |
 | 403 | `MIRROR_UNSIGNED` | Link is not ours, or expired | Re-sign; do not retry the same link |
 | 501 | `MIRROR_DISABLED` | Mirroring is off on this server | Fall back to not rendering custom emoji |
 

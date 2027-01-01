@@ -156,6 +156,10 @@ type BlobStorage interface {
 		encryptionMode EncryptionMode,
 	) (*Blob, bool, error)
 
+	// Steward returns the owner who may change what everybody sees of a file
+	// (the first uploader while they own it, else the oldest owner); empty
+	// when nobody owns it.
+	Steward(ctx context.Context, sha256 string) (string, error)
 	// HasReference checks if a user has a reference to a blob.
 	HasReference(ctx context.Context, pubkey string, sha256 string) (bool, error)
 

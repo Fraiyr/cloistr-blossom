@@ -268,11 +268,16 @@ type MediaMirrorConfig struct {
 
 	// MaxFetchesPerMinute caps new remote fetches per server process.
 	MaxFetchesPerMinute int `yaml:"max_fetches_per_minute"`
+	// MaxFetchesPerHostPerMinute caps fetches to one remote host per minute.
+	MaxFetchesPerHostPerMinute int `yaml:"max_fetches_per_host_per_minute"`
+	// ResizeTo is the largest side stored and served (default 256).
+	ResizeTo int `yaml:"resize_to"`
+	// ResizeWorkers is how many pictures may be decoded at once (default 1).
+	ResizeWorkers int `yaml:"resize_workers"`
 
 	// OwnerPubkey owns mirrored blobs. Defaults to a synthetic marker key.
 	OwnerPubkey string `yaml:"owner_pubkey"`
 }
-
 
 type GCConfig struct {
 	Enabled   bool   `yaml:"enabled"`    // Enable the background reconcile worker

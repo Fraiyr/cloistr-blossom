@@ -43,6 +43,19 @@ func (q *Queries) FinishObjectRemoval(ctx context.Context, arg FinishObjectRemov
 	return err
 }
 
+const getObjectRemovalSince = `-- name: GetObjectRemovalSince :one
+SELECT since
+FROM object_removals
+WHERE hash = $1
+`
+
+func (q *Queries) GetObjectRemovalSince(ctx context.Context, hash string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getObjectRemovalSince, hash)
+	var since int64
+	err := row.Scan(&since)
+	return since, err
+}
+
 const getObjectRemovalToken = `-- name: GetObjectRemovalToken :one
 SELECT token
 FROM object_removals
@@ -63,6 +76,36 @@ FROM blobs
 
 func (q *Queries) ListBlobHashes(ctx context.Context) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listBlobHashes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var hash string
+		if err := rows.Scan(&hash); err != nil {
+			return nil, err
+		}
+		items = append(items, hash)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFederatedHashes = `-- name: ListFederatedHashes :many
+SELECT hash
+FROM federated_blobs
+WHERE status IN ('mirrored', 'mirroring')
+`
+
+// Files copied from other servers. They have an object and no record in blobs.
+func (q *Queries) ListFederatedHashes(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listFederatedHashes)
 	if err != nil {
 		return nil, err
 	}
@@ -113,11 +156,14 @@ func (q *Queries) ListObjectRemovalHashes(ctx context.Context) ([]string, error)
 }
 
 const listObjectRemovals = `-- name: ListObjectRemovals :many
-SELECT o.hash
+SELECT o.hash, o.overdue
 FROM object_removals o
 WHERE o.since <= $1
   AND NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = o.hash AND rb.reason = 'csam')
-  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed')
+  -- An overdue removal passes over only the reports made before it was first
+  -- tried; a report made after that is new evidence and holds it back.
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed'
+                  AND (NOT o.overdue OR r.created_at >= o.since))
 ORDER BY o.attempts, o.since
 LIMIT $2
 `
@@ -127,20 +173,25 @@ type ListObjectRemovalsParams struct {
 	Limit int32
 }
 
+type ListObjectRemovalsRow struct {
+	Hash    string
+	Overdue bool
+}
+
 // What is due, oldest first. Evidence is left alone.
-func (q *Queries) ListObjectRemovals(ctx context.Context, arg ListObjectRemovalsParams) ([]string, error) {
+func (q *Queries) ListObjectRemovals(ctx context.Context, arg ListObjectRemovalsParams) ([]ListObjectRemovalsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listObjectRemovals, arg.Since, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []ListObjectRemovalsRow
 	for rows.Next() {
-		var hash string
-		if err := rows.Scan(&hash); err != nil {
+		var i ListObjectRemovalsRow
+		if err := rows.Scan(&i.Hash, &i.Overdue); err != nil {
 			return nil, err
 		}
-		items = append(items, hash)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -152,20 +203,26 @@ func (q *Queries) ListObjectRemovals(ctx context.Context, arg ListObjectRemovals
 }
 
 const noteObjectRemoval = `-- name: NoteObjectRemoval :exec
-INSERT INTO object_removals (hash, since, token)
-VALUES ($1, $2, $3)
-ON CONFLICT (hash) DO UPDATE SET token = excluded.token
+INSERT INTO object_removals (hash, since, token, overdue)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (hash) DO UPDATE SET token = excluded.token, overdue = excluded.overdue
 `
 
 type NoteObjectRemovalParams struct {
-	Hash  string
-	Since int64
-	Token int64
+	Hash    string
+	Since   int64
+	Token   int64
+	Overdue bool
 }
 
 // since stays that of the first try; token is always the newest.
 func (q *Queries) NoteObjectRemoval(ctx context.Context, arg NoteObjectRemovalParams) error {
-	_, err := q.db.ExecContext(ctx, noteObjectRemoval, arg.Hash, arg.Since, arg.Token)
+	_, err := q.db.ExecContext(ctx, noteObjectRemoval,
+		arg.Hash,
+		arg.Since,
+		arg.Token,
+		arg.Overdue,
+	)
 	return err
 }
 
@@ -173,7 +230,10 @@ const objectRemovalStats = `-- name: ObjectRemovalStats :one
 SELECT COUNT(*) AS pending, CAST(COALESCE(MIN(o.since), 0) AS BIGINT) AS oldest
 FROM object_removals o
 WHERE NOT EXISTS (SELECT 1 FROM removed_blobs rb WHERE rb.hash = o.hash AND rb.reason = 'csam')
-  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed')
+  -- An overdue removal passes over only the reports made before it was first
+  -- tried; a report made after that is new evidence and holds it back.
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = o.hash AND r.reason = 'csam' AND r.status <> 'dismissed'
+                  AND (NOT o.overdue OR r.created_at >= o.since))
 `
 
 type ObjectRemovalStatsRow struct {

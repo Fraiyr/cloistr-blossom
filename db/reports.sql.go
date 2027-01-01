@@ -13,7 +13,7 @@ import (
 const createReport = `-- name: CreateReport :one
 INSERT INTO reports (reporter_pubkey, blob_hash, blob_url, reason, details, status, created_at)
 VALUES ($1, $2, $3, $4, $5, 'pending', $6)
-RETURNING id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type
+RETURNING id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by
 `
 
 type CreateReportParams struct {
@@ -51,6 +51,8 @@ func (q *Queries) CreateReport(ctx context.Context, arg CreateReportParams) (Rep
 		&i.UploadedAt,
 		&i.BlobSize,
 		&i.BlobType,
+		&i.HoldSetAt,
+		&i.HoldSetBy,
 	)
 	return i, err
 }
@@ -69,7 +71,7 @@ func (q *Queries) GetPendingReportCount(ctx context.Context) (int64, error) {
 }
 
 const getReport = `-- name: GetReport :one
-SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type
+SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by
 FROM reports
 WHERE id = $1
 LIMIT 1
@@ -94,6 +96,8 @@ func (q *Queries) GetReport(ctx context.Context, id int32) (Report, error) {
 		&i.UploadedAt,
 		&i.BlobSize,
 		&i.BlobType,
+		&i.HoldSetAt,
+		&i.HoldSetBy,
 	)
 	return i, err
 }
@@ -158,6 +162,27 @@ func (q *Queries) HasCSAMReport(ctx context.Context, blobHash string) (bool, err
 	return has_report, err
 }
 
+const hasCSAMReportSince = `-- name: HasCSAMReportSince :one
+SELECT EXISTS(
+    SELECT 1 FROM reports r
+    WHERE lower(r.blob_hash) = $1 AND r.reason = 'csam' AND r.status <> 'dismissed' AND r.created_at >= $2
+) AS reported
+`
+
+type HasCSAMReportSinceParams struct {
+	BlobHash  string
+	CreatedAt int64
+}
+
+// A csam report that was not dismissed and was made at or after $2: what an
+// overdue removal must never pass over.
+func (q *Queries) HasCSAMReportSince(ctx context.Context, arg HasCSAMReportSinceParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasCSAMReportSince, arg.BlobHash, arg.CreatedAt)
+	var reported bool
+	err := row.Scan(&reported)
+	return reported, err
+}
+
 const hasPendingCSAMReport = `-- name: HasPendingCSAMReport :one
 SELECT EXISTS(
     SELECT 1 FROM reports r WHERE lower(r.blob_hash) = $1 AND r.reason = 'csam' AND r.status = 'pending'
@@ -173,7 +198,7 @@ func (q *Queries) HasPendingCSAMReport(ctx context.Context, blobHash string) (bo
 }
 
 const listAllReports = `-- name: ListAllReports :many
-SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type
+SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by
 FROM reports
 ORDER BY created_at DESC
 LIMIT $1 OFFSET $2
@@ -209,6 +234,8 @@ func (q *Queries) ListAllReports(ctx context.Context, arg ListAllReportsParams) 
 			&i.UploadedAt,
 			&i.BlobSize,
 			&i.BlobType,
+			&i.HoldSetAt,
+			&i.HoldSetBy,
 		); err != nil {
 			return nil, err
 		}
@@ -224,19 +251,21 @@ func (q *Queries) ListAllReports(ctx context.Context, arg ListAllReportsParams) 
 }
 
 const listCSAMAlerts = `-- name: ListCSAMAlerts :many
-SELECT id, status, reviewed_at,
+SELECT id, status, created_at, reviewed_at, hold_set_at,
        EXISTS(SELECT 1 FROM blobs b WHERE b.hash = lower(reports.blob_hash)) AS has_file
 FROM reports
 WHERE (reason = 'csam' AND status = 'pending')
    OR (status = 'preserved' AND reviewed_at > $1)
-ORDER BY id
+ORDER BY (status = 'preserved') DESC, id
 LIMIT 1000
 `
 
 type ListCSAMAlertsRow struct {
 	ID         int32
 	Status     string
+	CreatedAt  int64
 	ReviewedAt sql.NullInt64
+	HoldSetAt  sql.NullInt64
 	HasFile    bool
 }
 
@@ -253,7 +282,9 @@ func (q *Queries) ListCSAMAlerts(ctx context.Context, reviewedAt sql.NullInt64) 
 		if err := rows.Scan(
 			&i.ID,
 			&i.Status,
+			&i.CreatedAt,
 			&i.ReviewedAt,
+			&i.HoldSetAt,
 			&i.HasFile,
 		); err != nil {
 			return nil, err
@@ -270,7 +301,7 @@ func (q *Queries) ListCSAMAlerts(ctx context.Context, reviewedAt sql.NullInt64) 
 }
 
 const listPendingReports = `-- name: ListPendingReports :many
-SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type
+SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by
 FROM reports
 WHERE status = 'pending'
 ORDER BY created_at ASC
@@ -307,6 +338,8 @@ func (q *Queries) ListPendingReports(ctx context.Context, arg ListPendingReports
 			&i.UploadedAt,
 			&i.BlobSize,
 			&i.BlobType,
+			&i.HoldSetAt,
+			&i.HoldSetBy,
 		); err != nil {
 			return nil, err
 		}
@@ -322,7 +355,7 @@ func (q *Queries) ListPendingReports(ctx context.Context, arg ListPendingReports
 }
 
 const listReportsByBlobHash = `-- name: ListReportsByBlobHash :many
-SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type
+SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by
 FROM reports
 WHERE blob_hash = $1
 ORDER BY created_at DESC
@@ -353,6 +386,8 @@ func (q *Queries) ListReportsByBlobHash(ctx context.Context, blobHash string) ([
 			&i.UploadedAt,
 			&i.BlobSize,
 			&i.BlobType,
+			&i.HoldSetAt,
+			&i.HoldSetBy,
 		); err != nil {
 			return nil, err
 		}
@@ -368,7 +403,7 @@ func (q *Queries) ListReportsByBlobHash(ctx context.Context, blobHash string) ([
 }
 
 const listReportsByStatus = `-- name: ListReportsByStatus :many
-SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type
+SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by
 FROM reports
 WHERE status = $1
 ORDER BY created_at DESC
@@ -406,6 +441,8 @@ func (q *Queries) ListReportsByStatus(ctx context.Context, arg ListReportsByStat
 			&i.UploadedAt,
 			&i.BlobSize,
 			&i.BlobType,
+			&i.HoldSetAt,
+			&i.HoldSetBy,
 		); err != nil {
 			return nil, err
 		}
@@ -428,6 +465,27 @@ WHERE id = $1 AND status = 'pending'
 
 func (q *Queries) MarkReportCSAM(ctx context.Context, id int32) (int64, error) {
 	result, err := q.db.ExecContext(ctx, markReportCSAM, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setReportHold = `-- name: SetReportHold :execrows
+UPDATE reports
+SET hold_set_at = $2, hold_set_by = $3
+WHERE id = $1 AND status = 'preserved' AND hold_set_at IS NULL
+`
+
+type SetReportHoldParams struct {
+	ID        int32
+	HoldSetAt sql.NullInt64
+	HoldSetBy sql.NullString
+}
+
+// The first record counts.
+func (q *Queries) SetReportHold(ctx context.Context, arg SetReportHoldParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setReportHold, arg.ID, arg.HoldSetAt, arg.HoldSetBy)
 	if err != nil {
 		return 0, err
 	}

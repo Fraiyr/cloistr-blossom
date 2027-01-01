@@ -339,8 +339,13 @@ func TestBan_NamesTheKeysAndSaysWhatHappened(t *testing.T) {
 	w = e.act(gone, "user_banned")
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "Nobody was banned")
-	require.Contains(t, w.Body.String(), "Ask for a storage hold now")
+	require.Contains(t, w.Body.String(), "Ask for a storage hold today")
 	require.Equal(t, "preserved", e.getReport(gone).Status)
+	hold := fmt.Sprintf("/admin/api/reports/%d/hold", gone)
+	require.Equal(t, http.StatusConflict, e.call(http.MethodPost, fmt.Sprintf("/admin/api/reports/%d/hold", id), nil).Code, "not preserved")
+	require.Zero(t, e.getReport(gone).HoldSetAt)
+	require.Equal(t, http.StatusOK, e.call(http.MethodPost, hold, nil).Code)
+	require.NotZero(t, e.getReport(gone).HoldSetAt)
 }
 
 // Unknown is not "allowed".
@@ -380,6 +385,7 @@ func TestPreserve_DashboardWording(t *testing.T) {
 	page := e.call(http.MethodGet, "/admin/", nil).Body.String()
 	require.Contains(t, page, "Hide and preserve")
 	require.Contains(t, page, "Change to csam")
+	require.Contains(t, page, "Storage hold is set")
 	require.NotContains(t, page, "<img")
 	require.NotContains(t, page, "blob_url")
 }

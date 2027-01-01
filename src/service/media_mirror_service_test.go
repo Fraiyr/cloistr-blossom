@@ -102,8 +102,8 @@ func (s *mediaMirrorService) get(t *testing.T, rawURL string) (*core.MirroredMed
 	if len(signed) != 1 {
 		t.Fatalf("SignURLs returned %d signed, %d rejected for %q", len(signed), len(rejected), rawURL)
 	}
-	exp, sig := s.signer.Sign(signed[0].Source)
-	return s.VerifyAndGet(context.Background(), urlsign.EncodeURL(signed[0].Source), exp, sig)
+	exp, sig := s.signer.Sign(signed[0].Canonical)
+	return s.VerifyAndGet(context.Background(), urlsign.EncodeURL(signed[0].Canonical), exp, sig)
 }
 
 func TestMirrorFetchesAndCaches(t *testing.T) {
@@ -125,7 +125,7 @@ func TestMirrorFetchesAndCaches(t *testing.T) {
 	if first.FromCache {
 		t.Error("first fetch reported a cache hit")
 	}
-	if !bytes.Equal(first.Data, body) {
+	if want, _, _ := svc.shrink(context.Background(), body, "image/png"); !bytes.Equal(first.Data, want) {
 		t.Error("mirrored bytes differ from the origin's")
 	}
 	if first.Mime != "image/png" {
@@ -361,7 +361,7 @@ func TestMirrorRetriesAfterNegativeTTLExpires(t *testing.T) {
 	if err != nil {
 		t.Fatalf("retry after the negative TTL expired: %v", err)
 	}
-	if !bytes.Equal(got.Data, body) {
+	if want, _, _ := svc.shrink(context.Background(), body, "image/png"); !bytes.Equal(got.Data, want) {
 		t.Error("retry returned the wrong bytes")
 	}
 }
@@ -457,17 +457,42 @@ func TestMirrorSignURLsRejectsBadInputsIndividually(t *testing.T) {
 	}
 }
 
-func TestMirrorSignURLsDeduplicatesCanonicalDuplicates(t *testing.T) {
+// A client looks each answer up by the URL it sent. Echoing the canonical
+// form as source broke that for any input not already canonical, so the
+// icon never rendered and the client re-signed on every render.
+func TestMirrorSignURLsAnswersEachInputByItsOwnURL(t *testing.T) {
 	svc, _ := newMirrorHarness(t, nil)
-	signed, _, err := svc.SignURLs(context.Background(), []string{
+	inputs := []string{
 		"https://example.com/a.png",
 		"HTTPS://Example.com:443/a.png",
-	})
+		"https://example.com",
+		"https://example.com/a.png", // exact repeat: collapsed
+	}
+	signed, rejected, err := svc.SignURLs(context.Background(), inputs)
 	if err != nil {
 		t.Fatalf("SignURLs: %v", err)
 	}
-	if len(signed) != 1 {
-		t.Errorf("signed %d urls, want 1 — these canonicalize to the same URL", len(signed))
+	if len(rejected) != 0 {
+		t.Fatalf("rejected %v, want none", rejected)
+	}
+	if len(signed) != 3 {
+		t.Fatalf("signed %d urls, want 3 (one per distinct input)", len(signed))
+	}
+	for i, want := range inputs[:3] {
+		if signed[i].Source != want {
+			t.Errorf("signed[%d].Source = %q, want the caller's input %q", i, signed[i].Source, want)
+		}
+	}
+	// Inputs that differ only in case and default port share one signed
+	// link, so they still share one cache entry.
+	if signed[0].URL != signed[1].URL || signed[0].Canonical != signed[1].Canonical {
+		t.Errorf("case/port variants got different links: %q vs %q", signed[0].URL, signed[1].URL)
+	}
+	if signed[0].Canonical != "https://example.com/a.png" {
+		t.Errorf("canonical = %q", signed[0].Canonical)
+	}
+	if signed[2].Canonical != "https://example.com/" {
+		t.Errorf("bare origin canonical = %q, want trailing slash", signed[2].Canonical)
 	}
 }
 
@@ -582,7 +607,7 @@ func TestMirrorRefetchesAfterEviction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-fetch after eviction: %v", err)
 	}
-	if !bytes.Equal(got.Data, body) {
+	if want, _, _ := svc.shrink(context.Background(), body, "image/png"); !bytes.Equal(got.Data, want) {
 		t.Error("re-fetched bytes differ from the origin's")
 	}
 	if got := atomic.LoadInt32(&hits); got != 2 {

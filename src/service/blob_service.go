@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/membudget"
 	"io"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -35,6 +37,10 @@ type blobService struct {
 	undecidedLimit time.Duration
 	// saveSlots limits concurrent saves (see maxConcurrentSaves).
 	saveSlots chan struct{}
+	// heldTries counts failed tries per held deletion in this process, so
+	// that a few that always fail go last instead of ending every pass.
+	heldMu    sync.Mutex
+	heldTries map[[2]string]int
 }
 
 // setUploadScreen installs the content scan. It is set after construction
@@ -221,6 +227,7 @@ func (r *blobService) saveSlot(ctx context.Context) (release func(), err error) 
 	case r.saveSlots <- struct{}{}:
 		return func() { <-r.saveSlots }, nil
 	case <-wait.C:
+		metrics.SavesBusy.Inc()
 		return nil, fmt.Errorf("too many saves at once: %w", core.ErrBlobUnavailable)
 	case <-ctx.Done():
 		return nil, fmt.Errorf("waiting to save: %w: %w", core.ErrBlobUnavailable, ctx.Err())
@@ -985,6 +992,36 @@ func (r *blobService) HasReference(ctx context.Context, pubkey string, sha256 st
 	return exists, nil
 }
 
+// Steward is the one owner who may change what everybody sees of a file: its
+// subtitles, pin and torrent. Anybody who uploads the same bytes becomes an
+// owner, so a stranger could download a public file, upload it again and then
+// change it for everyone. The steward is the first uploader while they still
+// own the file, and after that the owner whose reference is oldest. Empty
+// when nobody owns it.
+func (r *blobService) Steward(ctx context.Context, sha256 string) (string, error) {
+	refs, err := r.queries.GetBlobReferencesByHash(ctx, sha256)
+	if err != nil {
+		return "", err
+	}
+	if len(refs) == 0 {
+		return "", nil
+	}
+	meta, err := r.queries.GetStoredBlobMeta(ctx, sha256)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	oldest := refs[0]
+	for _, ref := range refs {
+		if err == nil && ref.Pubkey == meta.Pubkey {
+			return ref.Pubkey, nil
+		}
+		if ref.Created < oldest.Created || (ref.Created == oldest.Created && ref.Pubkey < oldest.Pubkey) {
+			oldest = ref
+		}
+	}
+	return oldest.Pubkey, nil
+}
+
 // ListReferenceOwners returns every pubkey holding a reference to a blob.
 func (r *blobService) ListReferenceOwners(ctx context.Context, sha256 string) ([]string, error) {
 	refs, err := r.queries.GetBlobReferencesByHash(ctx, sha256)
@@ -1071,13 +1108,17 @@ func (r *blobService) dropReference(ctx context.Context, sha256 string, remove f
 		if _, err := q.DecrementBlobRefCount(ctx, sha256); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false, fmt.Errorf("decrement ref count: %w", err)
 		}
-		_, err = q.DeleteOwnerlessBlob(ctx, sha256)
+		if overdue {
+			_, err = q.DeleteOverdueBlob(ctx, sha256)
+		} else {
+			_, err = q.DeleteOwnerlessBlob(ctx, sha256)
+		}
 		last = err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false, fmt.Errorf("remove ownerless blob: %w", err)
 		}
 		if last {
-			if err := noteRemoval(ctx, q, sha256); err != nil {
+			if err := noteRemoval(ctx, q, sha256, overdue); err != nil {
 				return false, err
 			}
 		}
@@ -1125,20 +1166,45 @@ func (r *blobService) CarryOutHeldDeletions(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("list held deletions: %w", err)
 	}
-	done := 0
+	// The fewest failed tries first, as the list of removals does: otherwise
+	// maxRefusals entries that always fail end every pass before the rest.
+	r.heldMu.Lock()
+	tries := make(map[[2]string]int, len(held))
+	for _, h := range held {
+		if n := r.heldTries[[2]string{h.Pubkey, h.Hash}]; n > 0 {
+			tries[[2]string{h.Pubkey, h.Hash}] = n
+		}
+	}
+	r.heldTries = tries // only what is still held is remembered
+	r.heldMu.Unlock()
+	sort.SliceStable(held, func(i, j int) bool {
+		return tries[[2]string{held[i].Pubkey, held[i].Hash}] < tries[[2]string{held[j].Pubkey, held[j].Hash}]
+	})
+	failedTry := func(key [2]string) {
+		r.heldMu.Lock()
+		r.heldTries[key]++
+		r.heldMu.Unlock()
+	}
+	done, inARow := 0, 0
 	var failed error
 	for _, h := range held {
 		_, err := r.dropReference(ctx, h.Hash, func(q *db.Queries) (int64, error) {
 			return q.DeleteHeldReference(ctx, db.DeleteHeldReferenceParams{Pubkey: h.Pubkey, Hash: h.Hash, DeletedAt: cutoff})
-		}, func() bool { return true }, true)
+		}, func() bool { return true }, r.undecidedLimit > 0)
 		if errors.Is(err, core.ErrReferenceNotFound) {
 			continue // changed since the listing
 		}
 		if err != nil {
-			// The next pass tries this one again; the others go on.
+			// The next pass tries this one again; the others go on, unless the
+			// store refuses everything.
+			failedTry([2]string{h.Pubkey, h.Hash})
 			failed = errors.Join(failed, err)
+			if inARow++; inARow == maxRefusals {
+				return done, fmt.Errorf("stopped early: %w", failed)
+			}
 			continue
 		}
+		inARow = 0
 		done++
 	}
 	return done, failed

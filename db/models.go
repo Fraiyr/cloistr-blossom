@@ -150,6 +150,7 @@ type ObjectRemoval struct {
 	Token     int64
 	Attempts  int64
 	LastError sql.NullString
+	Overdue   bool
 }
 
 type PaymentRequest struct {
@@ -191,6 +192,8 @@ type Report struct {
 	UploadedAt     sql.NullInt64
 	BlobSize       sql.NullInt64
 	BlobType       sql.NullString
+	HoldSetAt      sql.NullInt64
+	HoldSetBy      sql.NullString
 }
 
 type TakenBackDeletion struct {

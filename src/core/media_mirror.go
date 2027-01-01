@@ -101,8 +101,15 @@ type MirroredMedia struct {
 
 // SignedMirrorURL is one entry of a signing response.
 type SignedMirrorURL struct {
-	// Source is the canonicalized remote URL that was signed.
+	// Source is the URL exactly as the caller sent it, so a client can look
+	// the answer up by its own input. Echoing a canonical form here instead
+	// silently broke every caller whose URL was not already canonical (an
+	// upper-case host, an explicit :443, a bare origin with no path).
 	Source string `json:"source"`
+	// Canonical is the normalised URL the signature actually covers. Two
+	// inputs that differ only in case or default port share it, and so share
+	// one mirror link and one cache entry.
+	Canonical string `json:"canonical"`
 	// URL is the mirror link to put in an <img src>.
 	URL string `json:"url"`
 	// ExpiresAt is the Unix time the signature stops being valid, or 0 if it
@@ -214,6 +221,19 @@ type MediaMirrorConfig struct {
 	// remembered as a failure.
 	MaxFetchesPerMinute int `yaml:"max_fetches_per_minute"`
 
+	// MaxFetchesPerHostPerMinute caps fetches to any one remote host within
+	// the same minute, so that the mirror never becomes a load on one site.
+	MaxFetchesPerHostPerMinute int `yaml:"max_fetches_per_host_per_minute"`
+
+	// ResizeTo is the largest width and height stored and served. Still
+	// pictures are scaled down to fit and re-encoded as PNG, which strips
+	// their metadata; only small animated ones that already fit are kept.
+	ResizeTo int `yaml:"resize_to"`
+
+	// ResizeWorkers is how many pictures may be decoded at once. Each can
+	// cost up to MaxPixels of memory, so this bounds the mirror's memory.
+	ResizeWorkers int `yaml:"resize_workers"`
+
 	// OwnerPubkey owns mirrored blobs in the blob table. Mirrored content
 	// belongs to the server, not to whoever first caused it to be fetched —
 	// attributing it to a user would both misreport their quota and record
@@ -232,27 +252,33 @@ const DefaultMediaMirrorOwnerPubkey = "00000000000000000000000000000000000000000
 // omits the section or leaves fields zero.
 func DefaultMediaMirrorConfig() MediaMirrorConfig {
 	return MediaMirrorConfig{
-		Enabled:        false,
-		SignatureTTL:   0,
-		MaxObjectBytes: 1 << 20, // 1 MiB — an emoji that needs more is not an emoji
-		MaxPixels:      4 << 20, // 4 Mpx, e.g. 2048x2048
-		MaxDimension:   1024,
+		Enabled:      false,
+		SignatureTTL: 0,
+		// Inputs: profile pictures are often phone photos. They are shrunk
+		// to ResizeTo before anything is stored, so these bound the work of
+		// one fetch and one decode, not what is kept.
+		MaxObjectBytes: 5 << 20,    // 5 MiB
+		MaxPixels:      12_000_000, // 12 Mpx decoded, as for every other decode
+		MaxDimension:   16384,      // long-thin pictures; MaxPixels bounds the memory
 		AllowedMimeTypes: []string{
 			"image/png",
 			"image/jpeg",
 			"image/gif",
 			"image/webp",
 		},
-		FetchTimeout:         10 * time.Second,
-		MaxRedirects:         3,
-		MaxSignBatch:         256,
-		CacheMaxBytes:        1 << 30, // 1 GiB
-		CacheLowWaterPercent: 90,
-		EvictInterval:        10 * time.Minute,
-		NegativeTTL:          15 * time.Minute,
-		RefusedTTL:           24 * time.Hour,
-		MaxFetchesPerMinute:  60,
-		OwnerPubkey:          DefaultMediaMirrorOwnerPubkey,
+		FetchTimeout:               10 * time.Second,
+		MaxRedirects:               3,
+		MaxSignBatch:               256,
+		CacheMaxBytes:              1 << 30, // 1 GiB
+		CacheLowWaterPercent:       90,
+		EvictInterval:              10 * time.Minute,
+		NegativeTTL:                15 * time.Minute,
+		RefusedTTL:                 24 * time.Hour,
+		MaxFetchesPerMinute:        300,
+		MaxFetchesPerHostPerMinute: 120,
+		ResizeTo:                   256,
+		ResizeWorkers:              1,
+		OwnerPubkey:                DefaultMediaMirrorOwnerPubkey,
 	}
 }
 

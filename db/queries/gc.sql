@@ -52,6 +52,21 @@ LIMIT $1;
 -- window between ListOwnerlessBlobs (a snapshot) and the delete: if a new owner
 -- re-uploaded matching content in between, the row is skipped (0 rows deleted,
 -- sql.ErrNoRows) instead of destroying a live blob. Returns the hash on delete.
+-- A file with an undecided csam report is refused as well.
+DELETE FROM blobs
+WHERE blobs.hash = $1
+  AND NOT EXISTS (
+    SELECT 1 FROM blob_references br WHERE br.hash = blobs.hash
+)
+  AND NOT EXISTS (
+    SELECT 1 FROM removed_blobs rb WHERE rb.hash = blobs.hash AND rb.reason = 'csam'
+  )
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = blobs.hash AND r.reason = 'csam' AND r.status = 'pending')
+RETURNING blobs.hash;
+
+-- name: DeleteOverdueBlob :one
+-- The same for a delete carried out although its report is undecided, because
+-- the operator has set a limit in days. Only CarryOutHeldDeletions uses it.
 DELETE FROM blobs
 WHERE blobs.hash = $1
   AND NOT EXISTS (
