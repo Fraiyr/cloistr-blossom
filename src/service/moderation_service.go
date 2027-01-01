@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,17 +17,15 @@ import (
 )
 
 type moderationService struct {
-	queries     *db.Queries
-	blobService core.BlobStorage
+	queries      *db.Queries
+	blobService  core.BlobStorage
 	quotaService core.QuotaService
-	log         *zap.Logger
+	log          *zap.Logger
 	// hideReported hides a file from everyone from the moment a csam report
 	// about it is filed (config moderation.hide_reported_csam).
 	hideReported bool
 
 	metricsMu sync.Mutex
-	alerted   map[string]bool // report ids with a pending series
-	preserved map[[2]string]bool
 }
 
 // ModerationOption changes how the moderation service behaves.
@@ -75,11 +72,11 @@ func (s *moderationService) CreateReport(ctx context.Context, reporterPubkey, bl
 		ReporterPubkey: reporterPubkeyNull,
 		// Blobs are stored under lowercase hashes; a report filed in uppercase
 		// would otherwise put a hash on the removed list that matches nothing.
-		BlobHash:       strings.ToLower(blobHash),
-		BlobUrl:        blobURL,
-		Reason:         string(reason),
-		Details:        detailsNull,
-		CreatedAt:      time.Now().Unix(),
+		BlobHash:  strings.ToLower(blobHash),
+		BlobUrl:   blobURL,
+		Reason:    string(reason),
+		Details:   detailsNull,
+		CreatedAt: time.Now().Unix(),
 	})
 	if err != nil {
 		return nil, err
@@ -115,9 +112,6 @@ func (s *moderationService) enterCSAM(ctx context.Context, id int32, blobHash st
 	}
 }
 
-// maxAlertedReports bounds the per-report series: anybody can file a report.
-const maxAlertedReports = 20
-
 // RefreshReportMetrics sets the alert metrics from the database, so that they
 // survive a restart and every replica shows the same.
 func (s *moderationService) RefreshReportMetrics(ctx context.Context) error {
@@ -127,40 +121,21 @@ func (s *moderationService) RefreshReportMetrics(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list csam reports: %w", err)
 	}
-	alerted, preserved := map[string]bool{}, map[[2]string]bool{}
-	pending := 0
+	var pending, kept, gone int
 	for _, row := range rows {
-		id := strconv.Itoa(int(row.ID))
-		if row.Status != string(core.ReportStatusPreserved) {
+		switch {
+		case row.Status != string(core.ReportStatusPreserved):
 			pending++
-			if len(alerted) < maxAlertedReports {
-				alerted[id] = true
-				metrics.CSAMReportPending.WithLabelValues(id).Set(1)
-			}
-			continue
+		case row.HasFile:
+			kept++
+		default:
+			gone++
 		}
-		file := "kept"
-		if !row.HasFile {
-			file = "gone"
-		}
-		preserved[[2]string{id, file}] = true
-		metrics.ReportPreservedTimestamp.WithLabelValues(id, file).Set(float64(row.ReviewedAt.Int64))
 	}
 	metrics.CSAMReportsPending.Set(float64(pending))
+	metrics.ReportsPreserved.WithLabelValues("kept").Set(float64(kept))
+	metrics.ReportsPreserved.WithLabelValues("gone").Set(float64(gone))
 	metrics.CSAMReportsRefreshed.SetToCurrentTime()
-	// Only series that are over are dropped; clearing them all first would
-	// let a scrape in between see an alert end and start again.
-	for id := range s.alerted {
-		if !alerted[id] {
-			metrics.CSAMReportPending.DeleteLabelValues(id)
-		}
-	}
-	for l := range s.preserved {
-		if !preserved[l] {
-			metrics.ReportPreservedTimestamp.DeleteLabelValues(l[0], l[1])
-		}
-	}
-	s.alerted, s.preserved = alerted, preserved
 	return nil
 }
 
@@ -242,11 +217,11 @@ func (s *moderationService) GetPendingReportCount(ctx context.Context) (int64, e
 // ReviewReport marks a report as reviewed with an action.
 func (s *moderationService) ReviewReport(ctx context.Context, id int32, status core.ReportStatus, action core.ReportAction, reviewerPubkey string) error {
 	rows, err := s.queries.UpdateReportStatus(ctx, db.UpdateReportStatusParams{
-		Status:     string(status),
+		Status:      string(status),
 		ActionTaken: sql.NullString{String: string(action), Valid: true},
-		ReviewedBy: sql.NullString{String: reviewerPubkey, Valid: true},
-		ReviewedAt: sql.NullInt64{Int64: time.Now().Unix(), Valid: true},
-		ID:         id,
+		ReviewedBy:  sql.NullString{String: reviewerPubkey, Valid: true},
+		ReviewedAt:  sql.NullInt64{Int64: time.Now().Unix(), Valid: true},
+		ID:          id,
 	})
 	if err != nil {
 		return err

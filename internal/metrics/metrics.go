@@ -247,8 +247,8 @@ var (
 	// Garbage-collection / reconciliation metrics
 
 	// The csam report metrics are set from the database every minute and when a
-	// report is filed or acted on (RefreshReportMetrics). They carry report ids
-	// only.
+	// report is filed or acted on (RefreshReportMetrics). They are counts and
+	// name no report: the operator finds the reports on the admin page.
 
 	// CSAMReportsPending is how many csam reports wait for a person.
 	CSAMReportsPending = promauto.NewGauge(prometheus.GaugeOpts{
@@ -257,20 +257,13 @@ var (
 		Help:      "Reports in the csam category waiting for a person",
 	})
 
-	// CSAMReportPending is 1 for each of them, by report id (the first 20).
-	CSAMReportPending = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: namespace,
-		Name:      "csam_report_pending",
-		Help:      "1 while this csam report waits for a person",
-	}, []string{"report_id"})
-
-	// ReportPreservedTimestamp is when a report was preserved, for a day.
+	// ReportsPreserved is how many reports were preserved in the last 24 hours.
 	// file is "kept", or "gone" when the file had already been deleted.
-	ReportPreservedTimestamp = promauto.NewGaugeVec(prometheus.GaugeOpts{
+	ReportsPreserved = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: namespace,
-		Name:      "report_preserved_timestamp_seconds",
-		Help:      "Unix time a report was preserved, by report id",
-	}, []string{"report_id", "file"})
+		Name:      "reports_preserved_last_day",
+		Help:      "Reports preserved in the last 24 hours, by whether the file was still there",
+	}, []string{"file"})
 
 	// CSAMReportsRefreshed is when these metrics were last read from the
 	// database; the alert on it says that the others can be trusted.
@@ -433,7 +426,7 @@ func Init() {
 	ReportsTotal.WithLabelValues("other").Add(0)
 
 	// Initialize requests counters with common status codes (for HTTP error rate calculation)
-	commonPaths := []string{"/upload", "/metrics", "/.well-known/health", "/stats"}
+	commonPaths := []string{"/upload", "/.well-known/health", "/stats"}
 	commonStatuses := []string{"200", "400", "401", "403", "404", "500", "502", "503"}
 	for _, path := range commonPaths {
 		for _, status := range commonStatuses {

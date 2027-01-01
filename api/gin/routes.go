@@ -7,7 +7,6 @@ import (
 	"github.com/gin-contrib/cors"
 	ginzap "github.com/gin-contrib/zap"
 	"github.com/gin-gonic/gin"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/cache"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/ratelimit"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
@@ -97,9 +96,6 @@ func SetupRoutes(
 
 	// Server capabilities endpoint for client discovery
 	r.GET("/.well-known/blossom", getServerCapabilities(services, conf, adminPubkey))
-
-	// Prometheus metrics endpoint, for the cluster's own scraper only
-	r.GET("/metrics", refuseProxied, gin.WrapH(promhttp.Handler()))
 
 	// Build identity for deploy proofs (commit, ref, pipeline, builtAt)
 	mountVersion(r)
@@ -237,10 +233,6 @@ func SetupRoutes(
 		"/:hash/pin",
 		refuseRemoved,
 		getPinStatus(services),
-	)
-	r.GET(
-		"/pins",
-		listPins(services),
 	)
 
 	// Subtitle endpoints

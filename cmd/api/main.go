@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -111,6 +113,12 @@ func main() {
 	// them off. ctx, which the workers use, ends only after that.
 	stop, stopNotify := signal.NotifyContext(ctx, syscall.SIGTERM, os.Interrupt)
 	defer stopNotify()
+	go func() {
+		inside := ginApi.NewHTTPServer(conf.InternalAddr, ginApi.SetupInsideRoutes(services, logger))
+		if err := ginApi.ListenAndServeUntil(stop, inside); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Fatal("inside http server stopped", zap.Error(err))
+		}
+	}()
 	if err := ginApi.ListenAndServeUntil(stop, ginApi.NewHTTPServer(conf.ApiAddr, api)); err != nil {
 		logger.Fatal("http server stopped", zap.Error(err))
 	}

@@ -394,7 +394,6 @@ Paid uploads via Lightning Network (BOLT-11) or Cashu (ecash).
 | POST | `/:hash/pin` | Yes | Pin blob to IPFS |
 | DELETE | `/:hash/pin` | Yes | Unpin |
 | GET | `/:hash/pin` | No | Get pin status |
-| GET | `/pins` | No | List all pins |
 
 **Supported services:** Pinata, web3.storage, Filebase, any IPFS PSA compatible
 
@@ -439,7 +438,6 @@ HEAD, PATCH and DELETE take the same signed upload token as the creating POST an
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/ws` | No | WebSocket (pubkey query param) |
-| GET | `/ws/status` | No | Connection stats |
 
 **Event types:** upload_progress, upload_complete, upload_failed, transcode_progress, transcode_complete, quota_warning
 
@@ -754,6 +752,8 @@ Skipping step 1 also works, but while step 2 rolls out, pods still on the old ke
 ---
 
 ## Prometheus Metrics
+
+`/metrics`, `/pins` and `/ws/status` are served on a port of their own (`internal_addr`, default 9090), never on the public one. Metrics carry counts and route names only: no report number, no key, no hash, no text from a request.
 
 - `cloistr_blossom_requests_total{method,path,status}`
 - `cloistr_blossom_uploads_total{status,encryption}`
