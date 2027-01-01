@@ -26,9 +26,10 @@ type mediaTestServices struct {
 	limits core.UploadLimitsService // nil: limits disabled
 }
 
-func (s mediaTestServices) ACR() core.ACRStorage                   { return s.acr }
-func (s mediaTestServices) Blob() core.BlobStorage                 { return s.blobs }
-func (s mediaTestServices) Media() core.MediaService               { return fixedMedia{} }
+func (s mediaTestServices) ACR() core.ACRStorage               { return s.acr }
+func (s mediaTestServices) Blob() core.BlobStorage             { return s.blobs }
+func (s mediaTestServices) Settings() core.SettingService      { return testSettings{} }
+func (s mediaTestServices) Media() core.MediaService           { return fixedMedia{} }
 func (s mediaTestServices) Moderation() core.ModerationService { return notBlocked{} }
 
 func (s mediaTestServices) Quota() core.QuotaService {
@@ -86,7 +87,7 @@ func (okQuota) IncrementUsage(context.Context, string, int64) error { return nil
 
 type notBlocked struct{ core.ModerationService }
 
-func (notBlocked) IsBlocked(context.Context, string) (bool, error) { return false, nil }
+func (notBlocked) IsBlocked(context.Context, string) (bool, error)     { return false, nil }
 func (notBlocked) IsHashRemoved(context.Context, string) (bool, error) { return false, nil }
 
 func serveMedia(t *testing.T, svc mediaTestServices, pubkey string) *httptest.ResponseRecorder {
@@ -121,3 +122,8 @@ func TestMediaUpload_AccessDenied(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 	assert.Empty(t, svc.blobs.dedupSaves)
 }
+
+// testSettings answers the upload limit the handlers read before a body.
+type testSettings struct{ core.SettingService }
+
+func (testSettings) GetMaxUploadSizeBytes() int { return 100 << 20 }

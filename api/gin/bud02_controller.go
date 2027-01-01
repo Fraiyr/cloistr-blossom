@@ -38,6 +38,11 @@ func uploadBlob(
 			}
 		}
 
+		release, ok := reserveBody(ctx, int64(services.Settings().GetMaxUploadSizeBytes()))
+		if !ok {
+			return
+		}
+		defer release()
 		bodyBytes, err := io.ReadAll(ctx.Request.Body)
 		defer func(body io.ReadCloser) {
 			err := body.Close()

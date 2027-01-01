@@ -34,12 +34,18 @@ func newByteBudget(limit int64) *byteBudget {
 
 var wholeFiles = newByteBudget(wholeFileBudget)
 
+// smallFiles is the budget of files under SmallFile: their own, so that a
+// page of small pictures never waits behind a few large downloads, yet is
+// bounded too.
+var smallFiles = newByteBudget(512 << 20)
+
 // ReserveFile makes room for reading a whole file of the given size, counted
 // at twice its size; small files pass beside the budget. ok is false when no
 // room came free within Wait: the caller answers 503 with Retry-After.
+// Small files have a budget of their own.
 func ReserveFile(size int64) (release func(), ok bool) {
 	if size < SmallFile {
-		return func() {}, true
+		return smallFiles.reserve(2*size, Wait)
 	}
 	return wholeFiles.reserve(2*size, Wait)
 }

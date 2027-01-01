@@ -42,6 +42,11 @@ func uploadMedia(
 			return
 		}
 
+		release, ok := reserveBody(ctx, int64(services.Settings().GetMaxUploadSizeBytes()))
+		if !ok {
+			return
+		}
+		defer release()
 		bodyBytes, err := io.ReadAll(ctx.Request.Body)
 		defer ctx.Request.Body.Close()
 		if err != nil {

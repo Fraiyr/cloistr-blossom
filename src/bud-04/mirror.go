@@ -109,6 +109,17 @@ func fetchSource(ctx context.Context, blobUrl url.URL, maxBytes int) ([]byte, er
 		return nil, ErrSourceFetch
 	}
 
+	// Room for the fetched file, from its declared length or the limit. It
+	// is held until the request ends: the bytes go on to be stored.
+	need := int64(max(maxBytes, 0))
+	if res.ContentLength >= 0 && res.ContentLength < need {
+		need = res.ContentLength
+	}
+	release, ok := membudget.ReserveFile(need)
+	if !ok {
+		return nil, fmt.Errorf("%w: %w", ErrSourceFetch, membudget.ErrBusy)
+	}
+	context.AfterFunc(ctx, release)
 	body, err := io.ReadAll(io.LimitReader(res.Body, int64(max(maxBytes, 0))+1))
 	if err != nil {
 		return nil, ErrSourceFetch
