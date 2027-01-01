@@ -6,6 +6,7 @@ import (
 	"errors"
 	"hash/crc32"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"image/png"
 	"runtime"
@@ -101,4 +102,130 @@ func TestSnapSizeRoundsUpToTheList(t *testing.T) {
 			t.Errorf("SnapSize(%d) = %d, want %d", in, got, want)
 		}
 	}
+}
+
+func stripPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	m := image.NewPaletted(image.Rect(0, 0, w, h), color.Palette{color.Black, color.White})
+	var b bytes.Buffer
+	if err := png.Encode(&b, m); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// allocatedMB runs f and reports the memory it allocated.
+func allocatedMB(f func()) uint64 {
+	var a, b runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&a)
+	f()
+	runtime.ReadMemStats(&b)
+	return (b.TotalAlloc - a.TotalAlloc) >> 20
+}
+
+// cloistr-audit: a 107-byte PNG of 40,000 x 1 took 4.5 GB for a square
+// thumbnail, because Fill scaled the short side up before cropping.
+func TestProcessSquareThumbnailOfAStripIsCheap(t *testing.T) {
+	for _, wh := range [][2]int{{40000, 1}, {1, 40000}, {10000, 3}} {
+		src := stripPNG(t, wh[0], wh[1])
+		var res *ProcessResult
+		var err error
+		mb := allocatedMB(func() {
+			res, err = NewImageProcessor().Process(bytes.NewReader(src), ProcessOptions{Width: 150, Height: 150, Crop: true, Format: FormatJPEG})
+		})
+		if err != nil {
+			t.Fatalf("%dx%d: %v", wh[0], wh[1], err)
+		}
+		if res.Width != 150 || res.Height != 150 {
+			t.Fatalf("%dx%d: got %dx%d", wh[0], wh[1], res.Width, res.Height)
+		}
+		if mb > 20 {
+			t.Fatalf("%dx%d: allocated %d MB", wh[0], wh[1], mb)
+		}
+	}
+}
+
+func TestProcessCropKeepsTheCentre(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 300, 100))
+	for x := 100; x < 200; x++ {
+		for y := 0; y < 100; y++ {
+			img.Set(x, y, color.RGBA{R: 255, A: 255})
+		}
+	}
+	var b bytes.Buffer
+	if err := png.Encode(&b, img); err != nil {
+		t.Fatal(err)
+	}
+	res, err := NewImageProcessor().Process(bytes.NewReader(b.Bytes()), ProcessOptions{Width: 50, Height: 50, Crop: true, Format: FormatPNG})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := png.Decode(bytes.NewReader(res.Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _, _, _ := out.At(25, 25).RGBA(); r>>8 < 200 {
+		t.Fatalf("centre is not the red middle third: r=%d", r>>8)
+	}
+}
+
+// An extended WebP may state a 1 x 1 canvas around a huge frame; the frame's
+// own size is what the decoder allocates for. (cloistr-audit's generator.)
+func TestProcessReadsTheWebPFrameSizeNotTheCanvas(t *testing.T) {
+	src := zzWebPFrame(16000, 16000)
+	if _, _, err := checkDecodable(src); !errors.Is(err, ErrImageTooLarge) {
+		t.Fatalf("err = %v, want ErrImageTooLarge", err)
+	}
+	if _, _, err := checkDecodable(zzWebPFrame(100, 100)); err != nil {
+		t.Fatalf("a small frame: %v", err)
+	}
+}
+
+func TestProcessRefusesMoreThan30MB(t *testing.T) {
+	big := append(stripPNG(t, 10, 10), make([]byte, MaxProcessBytes)...)
+	if _, err := NewImageProcessor().Process(bytes.NewReader(big), ProcessOptions{Width: 64}); !errors.Is(err, ErrImageTooLarge) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// VP8X canvas 1x1 around a lossless frame of w x h, every pixel one colour (0 bits each).
+func zzWebPFrame(w, h int) []byte {
+	var acc uint64
+	var n uint
+	var vp []byte
+	put := func(v uint64, k uint) {
+		acc |= v << n
+		n += k
+		for n >= 8 {
+			vp = append(vp, byte(acc))
+			acc >>= 8
+			n -= 8
+		}
+	}
+	put(0x2f, 8)
+	put(uint64(w-1), 14)
+	put(uint64(h-1), 14)
+	put(0, 1)
+	put(0, 3)
+	put(0, 1) // no transform
+	put(0, 1) // no colour cache
+	put(0, 1) // no meta huffman
+	for i := 0; i < 5; i++ {
+		put(1, 1)
+		put(0, 1)
+		put(0, 1)
+		put(0, 1)
+	}
+	put(0, 32)
+	put(0, 8)
+	if len(vp)%2 == 1 {
+		vp = append(vp, 0)
+	}
+	chunk := func(id string, d []byte) []byte {
+		return append(binary.LittleEndian.AppendUint32([]byte(id), uint32(len(d))), d...)
+	}
+	body := append([]byte("WEBP"), chunk("VP8X", make([]byte, 10))...)
+	body = append(body, chunk("VP8L", vp)...)
+	return chunk("RIFF", body)
 }

@@ -199,6 +199,13 @@ func getBlob(
 			}
 		}
 		if exists {
+			// Too large to process: serve the original, decided from the
+			// recorded size before the file is fetched.
+			if desc, err := services.Blob().GetDescriptor(ctx.Request.Context(), hash); err == nil && desc.Size > media.MaxProcessBytes {
+				needsProcessing, exists = false, false
+			}
+		}
+		if exists {
 			cacheKey := variantCacheKey(hash, opts)
 			if cached, ok := services.Cache().Get(ctx.Request.Context(), cacheKey); ok {
 				contentType := media.FormatToContentType(opts.Format)

@@ -2,7 +2,6 @@ package media
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"image"
 	"image/gif"
@@ -94,18 +93,23 @@ func (p *ImageProcessor) Process(data io.Reader, opts ProcessOptions) (*ProcessR
 	if err != nil {
 		return nil, fmt.Errorf("read image: %w", err)
 	}
+	if len(src) > MaxProcessBytes {
+		return nil, fmt.Errorf("%w: %d bytes", ErrImageTooLarge, len(src))
+	}
 	_, format, err := checkDecodable(src)
 	if err != nil {
 		return nil, err
 	}
+	// The slot covers decoding, resizing and encoding: each costs memory in
+	// proportion to the picture.
+	return withDecodeSlot(func() (*ProcessResult, error) { return p.process(src, format, opts) })
+}
+
+// process is Process after the header checks, inside the decode slot.
+func (p *ImageProcessor) process(src []byte, format string, opts ProcessOptions) (*ProcessResult, error) {
 	// Re-encoding drops EXIF, so apply its orientation to the pixels first or
 	// a portrait phone photo comes back sideways.
-	img, err := withDecodeSlot(func() (image.Image, error) {
-		return imaging.Decode(bytes.NewReader(src), imaging.AutoOrientation(true))
-	})
-	if errors.Is(err, ErrImageBusy) || errors.Is(err, ErrImageTooLarge) {
-		return nil, err
-	}
+	img, err := imaging.Decode(bytes.NewReader(src), imaging.AutoOrientation(true))
 	if err != nil {
 		return nil, fmt.Errorf("decode image: %w", err)
 	}
@@ -139,7 +143,21 @@ func (p *ImageProcessor) Process(data io.Reader, opts ProcessOptions) (*ProcessR
 		}
 
 		if opts.Crop {
-			img = imaging.Fill(img, targetWidth, targetHeight, imaging.Center, imaging.Lanczos)
+			// Cut the source to the target's shape first, then resize. Fill
+			// scales the short side up before cropping, so a 40,000 x 1 strip
+			// became a 6,000,000 x 150 picture in memory.
+			if int64(targetWidth)*int64(targetHeight) > MaxDecodePixels {
+				return nil, fmt.Errorf("%w: %dx%d requested", ErrImageTooLarge, targetWidth, targetHeight)
+			}
+			cropW, cropH := origWidth, origHeight
+			if int64(origWidth)*int64(targetHeight) > int64(origHeight)*int64(targetWidth) {
+				cropW = int(int64(origHeight) * int64(targetWidth) / int64(targetHeight))
+			} else {
+				cropH = int(int64(origWidth) * int64(targetHeight) / int64(targetWidth))
+			}
+			cropW, cropH = max(cropW, 1), max(cropH, 1)
+			img = imaging.CropAnchor(img, cropW, cropH, imaging.Center)
+			img = imaging.Resize(img, targetWidth, targetHeight, imaging.Lanczos)
 		} else {
 			img = imaging.Fit(img, targetWidth, targetHeight, imaging.Lanczos)
 		}

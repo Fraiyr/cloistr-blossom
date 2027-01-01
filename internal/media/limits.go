@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -18,6 +19,9 @@ const (
 	// MaxDecodePixels is the largest canvas decoded (12 Mpx, about 100 MB at
 	// 8 bytes a pixel). The pods have 1 GiB.
 	MaxDecodePixels = 12_000_000
+	// MaxProcessBytes: a stored file larger than this is never processed,
+	// and callers refuse it from its recorded size before fetching it.
+	MaxProcessBytes = 30 << 20
 	// MaxJPEGScans: an ordinary progressive JPEG has about 10.
 	MaxJPEGScans = 30
 	// maxDecodeWaiting is how many requests may wait for the one decode slot;
@@ -53,6 +57,12 @@ func checkDecodable(src []byte) (image.Config, string, error) {
 	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > MaxDecodePixels {
 		return cfg, format, fmt.Errorf("%w: %dx%d is over %d pixels", ErrImageTooLarge, cfg.Width, cfg.Height, MaxDecodePixels)
 	}
+	if format == "webp" {
+		w, h, ok := webpFrameSize(src)
+		if !ok || w <= 0 || h <= 0 || int64(w)*int64(h) > MaxDecodePixels {
+			return cfg, format, fmt.Errorf("%w: webp frame %dx%d", ErrImageTooLarge, w, h)
+		}
+	}
 	if format == "jpeg" {
 		if n := jpegScans(src); n > MaxJPEGScans {
 			return cfg, format, fmt.Errorf("%w: %d scans", ErrImageTooLarge, n)
@@ -80,13 +90,14 @@ func jpegScans(src []byte) int {
 	return n
 }
 
-// withDecodeSlot runs decode in the single slot, or answers ErrImageBusy when
-// the queue is full or the slot does not come free within the budget. A
-// decode that ran over the budget has its result thrown away.
-func withDecodeSlot(decode func() (image.Image, error)) (image.Image, error) {
+// withDecodeSlot runs work in the single slot, or answers ErrImageBusy when
+// the queue is full or the slot does not come free within the budget. Work
+// that ran over the budget has its result thrown away.
+func withDecodeSlot[T any](work func() (T, error)) (T, error) {
+	var zero T
 	if decodeWaiting.Add(1) > maxDecodeWaiting+1 {
 		decodeWaiting.Add(-1)
-		return nil, ErrImageBusy
+		return zero, ErrImageBusy
 	}
 	timer := time.NewTimer(decodeWait)
 	select {
@@ -94,18 +105,44 @@ func withDecodeSlot(decode func() (image.Image, error)) (image.Image, error) {
 		timer.Stop()
 	case <-timer.C:
 		decodeWaiting.Add(-1)
-		return nil, ErrImageBusy
+		return zero, ErrImageBusy
 	}
 	defer func() {
 		<-decodeSlot
 		decodeWaiting.Add(-1)
 	}()
 	start := time.Now()
-	img, err := decode()
+	out, err := work()
 	if err == nil && time.Since(start) > decodeBudget {
-		return nil, fmt.Errorf("%w: decoding took %v", ErrImageTooLarge, time.Since(start).Round(time.Second))
+		return zero, fmt.Errorf("%w: processing took %v", ErrImageTooLarge, time.Since(start).Round(time.Second))
 	}
-	return img, err
+	return out, err
+}
+
+// webpFrameSize reads the size of the first frame (VP8 or VP8L chunk) of a
+// WebP. An extended WebP (VP8X) states a canvas size the decoder does not
+// check against its frame, so the header alone can claim 1 x 1 around a huge
+// frame.
+func webpFrameSize(src []byte) (w, h int, ok bool) {
+	if len(src) < 12 || string(src[:4]) != "RIFF" || string(src[8:12]) != "WEBP" {
+		return 0, 0, false
+	}
+	for i := 12; i+8 <= len(src); {
+		id, n := string(src[i:i+4]), int(binary.LittleEndian.Uint32(src[i+4:i+8]))
+		d := src[i+8:]
+		switch {
+		case id == "VP8L" && len(d) >= 5 && d[0] == 0x2f:
+			bits := binary.LittleEndian.Uint32(d[1:5])
+			return int(bits&0x3FFF) + 1, int(bits>>14&0x3FFF) + 1, true
+		case id == "VP8 " && len(d) >= 10:
+			return int(binary.LittleEndian.Uint16(d[6:8]) & 0x3FFF), int(binary.LittleEndian.Uint16(d[8:10]) & 0x3FFF), true
+		}
+		if n < 0 || n > len(src) {
+			return 0, 0, false
+		}
+		i += 8 + n + n%2
+	}
+	return 0, 0, false
 }
 
 // Sizes a picture may be resized to. A request is rounded up to the next one,

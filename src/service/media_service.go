@@ -138,6 +138,11 @@ func (s *mediaService) GetThumbnail(ctx context.Context, hash string, width, hei
 	if s.blobs == nil {
 		return nil, fmt.Errorf("get blob %s: blob service unavailable", hash)
 	}
+	// Too large to process: refused from the recorded size, before the file
+	// is fetched.
+	if desc, err := s.blobs.GetDescriptor(ctx, hash); err == nil && desc.Size > media.MaxProcessBytes {
+		return nil, fmt.Errorf("thumbnail of %d bytes: %w", desc.Size, media.ErrImageTooLarge)
+	}
 	original, err := s.blobs.GetFromHash(ctx, hash)
 	if err != nil {
 		return nil, fmt.Errorf("get blob: %w", err)
