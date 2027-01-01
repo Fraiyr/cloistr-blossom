@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/membudget"
 	"io"
 	"slices"
 	"sync"
@@ -302,7 +303,26 @@ func uniqueHashes(hashes []string) []string {
 // cannot be loaded ends the archive with an error: the headers are already
 // sent, so a truncated archive is the only way left to say it failed.
 func (s *batchService) writeArchive(ctx context.Context, w io.Writer, format string, entries []archiveEntry) error {
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	content := func(hash string) ([]byte, error) {
+		// The previous entry's bytes are written by now: give its room back,
+		// and make room for this one before it is read.
+		if release != nil {
+			release()
+			release = nil
+		}
+		if desc, err := s.blobStorage.GetDescriptor(ctx, hash); err == nil {
+			r, ok := membudget.ReserveFile(desc.Size)
+			if !ok {
+				return nil, fmt.Errorf("read %s: %w", hash, membudget.ErrBusy)
+			}
+			release = r
+		}
 		// GetFromHash returns plaintext for a server-encrypted blob; the
 		// storage object would be ciphertext.
 		blob, err := s.blobStorage.GetFromHash(ctx, hash)

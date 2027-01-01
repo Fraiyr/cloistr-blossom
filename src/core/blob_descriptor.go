@@ -108,6 +108,9 @@ type BlobStorage interface {
 	) (*Blob, error)
 	Exists(ctx context.Context, sha256 string) (bool, error)
 	GetFromHash(ctx context.Context, sha256 string) (*Blob, error)
+	// Peek returns at most n bytes from the start of a served file, without
+	// reading all of it where the store allows (to tell its type).
+	Peek(ctx context.Context, sha256 string, n int) ([]byte, error)
 	// GetDescriptor returns a blob's metadata without loading its content;
 	// the returned Blob has a nil Blob field.
 	GetDescriptor(ctx context.Context, sha256 string) (*Blob, error)

@@ -347,3 +347,17 @@ func TestProgressiveJPEGHasTheLowerLimit(t *testing.T) {
 		t.Fatalf("progressive 16 Mpx: %v", err)
 	}
 }
+
+// A stray byte between two segments hides the frame header from the reader;
+// a frame that was not found counts as heavy.
+func TestJPEGWithoutAFoundFrameCountsAsHeavy(t *testing.T) {
+	src := jpegClaiming(t, 4200, 4200, false)
+	stray := append(append([]byte{}, src[:2]...), 0x00)
+	stray = append(stray, src[2:]...)
+	if p, c := jpegFrame(stray); p || c != 0 {
+		t.Fatalf("frame found despite the stray byte: %v %d", p, c)
+	}
+	if _, _, err := checkDecodable(stray); err == nil {
+		t.Fatal("17.6 Mpx JPEG with an unreadable frame header passed")
+	}
+}

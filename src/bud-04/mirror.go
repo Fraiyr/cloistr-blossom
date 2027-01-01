@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/membudget"
 	"io"
 	"net/http"
 	"net/url"
@@ -53,6 +54,13 @@ func MirrorBlob(
 	}
 
 	var blobBytes []byte
+	if desc, err := services.Blob().GetDescriptor(ctx, authHash); err == nil {
+		release, ok := membudget.ReserveFile(desc.Size)
+		if !ok {
+			return nil, fmt.Errorf("look up blob: %w: %w", core.ErrBlobUnavailable, membudget.ErrBusy)
+		}
+		defer release()
+	}
 	blob, err := services.Blob().GetFromHash(ctx, authHash)
 	if err != nil && !errors.Is(err, core.ErrBlobNotFound) {
 		// The server cannot tell whether it holds the blob. Say so rather

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/membudget"
 	"io"
 	"strings"
 	"time"
@@ -431,6 +432,44 @@ func (r *blobService) descriptorFromMeta(meta db.GetBlobMetaFromHashRow) *core.B
 		blob.Size = dbBlob.Size
 	}
 	return blob
+}
+
+// Peek reads at most n bytes from the start of a served file. A plain file
+// in the object store is read only that far; a file this server encrypted, or
+// one held only in the database, is read whole under the memory budget.
+func (r *blobService) Peek(ctx context.Context, sha256 string, n int) ([]byte, error) {
+	desc, err := r.GetDescriptor(ctx, sha256)
+	if err != nil {
+		return nil, err
+	}
+	if r.storage != nil && desc.EncryptionMode != core.EncryptionModeServer {
+		reader, err := r.storage.Get(ctx, sha256)
+		if err == nil {
+			defer reader.Close()
+			buf := make([]byte, n)
+			got, err := io.ReadFull(reader, buf)
+			if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+				return nil, err
+			}
+			return buf[:got], nil
+		}
+		if !errors.Is(err, storage.ErrBlobNotFound) {
+			return nil, err
+		}
+	}
+	release, ok := membudget.ReserveFile(desc.Size)
+	if !ok {
+		return nil, membudget.ErrBusy
+	}
+	defer release()
+	full, err := r.GetFromHash(ctx, sha256)
+	if err != nil {
+		return nil, err
+	}
+	if len(full.Blob) > n {
+		return full.Blob[:n], nil
+	}
+	return full.Blob, nil
 }
 
 func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blob, error) {

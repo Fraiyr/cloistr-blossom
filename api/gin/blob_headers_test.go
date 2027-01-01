@@ -53,6 +53,18 @@ type oneBlobStorage struct {
 	fullReads int
 }
 
+// Peek answers from the same content as GetFromHash.
+func (m *oneBlobStorage) Peek(ctx context.Context, sha256 string, n int) ([]byte, error) {
+	b, err := m.GetFromHash(ctx, sha256)
+	if err != nil {
+		return nil, err
+	}
+	if len(b.Blob) > n {
+		return b.Blob[:n], nil
+	}
+	return b.Blob, nil
+}
+
 func (m *oneBlobStorage) GetFromHash(_ context.Context, sha256 string) (*core.Blob, error) {
 	if sha256 != m.blob.Sha256 {
 		return nil, core.ErrBlobNotFound

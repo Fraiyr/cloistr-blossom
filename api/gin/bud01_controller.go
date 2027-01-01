@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/media"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/membudget"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/metrics"
 	bud01 "git.aegis-hq.xyz/coldforge/cloistr-blossom/src/bud-01"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
@@ -228,7 +229,7 @@ func getBlob(
 
 		// Room in the memory budget for the whole file, before it is read.
 		if desc, err := services.Blob().GetDescriptor(ctx.Request.Context(), hash); err == nil && desc != nil {
-			release, ok := wholeFiles.reserve(2*desc.Size, wholeFileWait)
+			release, ok := membudget.ReserveFile(desc.Size)
 			if !ok {
 				abortDownloadsBusy(ctx)
 				return
@@ -386,11 +387,11 @@ func hasBlob(
 		// content is loaded only when the stored type is unusable and GET
 		// would sniff it.
 		contentType := blobContentType(blob.Type, func() []byte {
-			full, err := bud01.GetBlob(ctx.Request.Context(), services, hash)
+			head, err := services.Blob().Peek(ctx.Request.Context(), hash, 3072)
 			if err != nil {
 				return nil
 			}
-			return full.Blob
+			return head
 		})
 		setSecurityHeaders(ctx, contentType, hash)
 		ctx.Header("Content-Type", contentType)

@@ -1,4 +1,4 @@
-package gin
+package membudget
 
 import (
 	"testing"
@@ -25,5 +25,16 @@ func TestByteBudgetWaitsThenRefuses(t *testing.T) {
 	if r, ok := b.reserve(500, 30*time.Millisecond); ok {
 		t.Fatal("a request larger than the budget must wait for all of it")
 		r()
+	}
+}
+
+func TestSmallFilesPassBeside(t *testing.T) {
+	r, ok := ReserveFile(1 << 40) // takes the whole budget
+	if !ok {
+		t.Fatal("one file alone must get through")
+	}
+	defer r()
+	if _, ok := ReserveFile(SmallFile - 1); !ok {
+		t.Fatal("a small file waited behind a big one")
 	}
 }

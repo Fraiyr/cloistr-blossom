@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/membudget"
 	"image"
 	"io"
 	"net/http"
@@ -304,6 +305,11 @@ func (s *mediaMirrorService) fromCache(ctx context.Context, key string) (*core.M
 		if !row.Sha256.Valid {
 			return nil, nil, false
 		}
+		release, ok := membudget.ReserveFile(row.Size)
+		if !ok {
+			return nil, core.NewMirrorError(core.MirrorStatusUnreachable, core.MirrorReasonBusy, ""), true
+		}
+		defer release()
 		blob, err := s.blobs.GetFromHash(ctx, row.Sha256.String)
 		if err != nil {
 			// A removed file must not be fetched again, and its row must stay as

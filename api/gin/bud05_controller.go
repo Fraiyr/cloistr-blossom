@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/media"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/membudget"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/metrics"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
 	"github.com/gabriel-vasile/mimetype"
@@ -251,7 +252,7 @@ func getThumbnail(
 		// The original (up to 30 MB) is read whole: room in the budget first.
 		if blobs := services.Blob(); blobs != nil {
 			if desc, err := blobs.GetDescriptor(ctx.Request.Context(), hash); err == nil && desc != nil {
-				release, ok := wholeFiles.reserve(2*min(desc.Size, int64(media.MaxProcessBytes)), wholeFileWait)
+				release, ok := membudget.ReserveFile(min(desc.Size, int64(media.MaxProcessBytes)))
 				if !ok {
 					abortDownloadsBusy(ctx)
 					return
