@@ -16,21 +16,38 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
 )
 
-// Limits for reports sent without a signature. Somebody without an account
-// must be able to report a file, so the plain form stays open; these keep it
-// from being used to fill the moderators' queue.
+// Limits for reports from outside. Somebody without an account must be able
+// to report a file, so the plain form stays open; these keep it from being
+// used to fill the moderators' queue. They hold for signed reports too: a key
+// costs nothing to make, so a signature alone proves no one. Signed and
+// unsigned reports share the limit per address and have one each for everybody.
 const (
-	unverifiedPerAddrPerHour = 5
-	unverifiedPerHour        = 200
-	maxReportDetails         = 2000
+	reportsPerAddrPerHour = 5
+	reportsPerHour        = 200
+	maxReportDetails      = 2000
 )
 
-// CreateUnverifiedReport files a report from the plain report form. The file
-// must be one this server has, or one it has removed; one address may have
-// one open report per file; and there is a small hourly limit per address and
-// one for everybody. Unsigned reports are listed after signed ones (see
-// ListPendingReports), so they cannot bury those.
+// CreateUnverifiedReport files a report from the plain report form. Unsigned
+// reports are listed after signed ones (see ListPendingReports).
 func (s *moderationService) CreateUnverifiedReport(ctx context.Context, addr, blobHash, blobURL string, reason core.ReportReason, details string) (*core.Report, error) {
+	return s.createLimitedReport(ctx, "", addr, blobHash, blobURL, reason, details)
+}
+
+// CreateSignedReport files a report whose signature by reporterPubkey the
+// caller has checked.
+func (s *moderationService) CreateSignedReport(ctx context.Context, reporterPubkey, addr, blobHash, blobURL string, reason core.ReportReason, details string) (*core.Report, error) {
+	if reporterPubkey == "" {
+		return nil, errors.New("a signed report needs the key that signed it")
+	}
+	return s.createLimitedReport(ctx, reporterPubkey, addr, blobHash, blobURL, reason, details)
+}
+
+// createLimitedReport files a report from outside; no reporterPubkey means it
+// is unsigned. The file must be one this server has, or one it has removed;
+// one address may have one open report per file; and there is a small hourly
+// limit per address and one for everybody.
+func (s *moderationService) createLimitedReport(ctx context.Context, reporterPubkey, addr, blobHash, blobURL string, reason core.ReportReason, details string) (*core.Report, error) {
+	unverified := reporterPubkey == ""
 	hash := strings.ToLower(blobHash)
 	exists, err := s.blobService.Exists(ctx, hash)
 	if err != nil {
@@ -53,22 +70,22 @@ func (s *moderationService) CreateUnverifiedReport(ctx context.Context, addr, bl
 		return nil, err
 	}
 	hourAgo := time.Now().Add(-time.Hour).Unix()
-	all, err := s.queries.CountUnverifiedReportsSince(ctx, hourAgo)
+	all, err := s.queries.CountLimitedReportsSince(ctx, db.CountLimitedReportsSinceParams{
+		Unverified: unverified, CreatedAt: hourAgo,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("count reports: %w", err)
 	}
-	mine, err := s.queries.CountUnverifiedReportsFromAddrSince(ctx, db.CountUnverifiedReportsFromAddrSinceParams{
+	mine, err := s.queries.CountReportsFromAddrSince(ctx, db.CountReportsFromAddrSinceParams{
 		ReporterAddr: sql.NullString{String: fp, Valid: true}, CreatedAt: hourAgo,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("count reports: %w", err)
 	}
-	if all >= unverifiedPerHour || mine >= unverifiedPerAddrPerHour {
+	if all >= reportsPerHour || mine >= reportsPerAddrPerHour {
 		return nil, core.ErrReportLimit
 	}
-	open, err := s.queries.HasOpenUnverifiedReport(ctx, db.HasOpenUnverifiedReportParams{
-		BlobHash: hash, ReporterAddr: sql.NullString{String: fp, Valid: true},
-	})
+	open, err := s.openReportFrom(ctx, hash, fp, reason)
 	if err != nil {
 		return nil, fmt.Errorf("check open report: %w", err)
 	}
@@ -76,19 +93,19 @@ func (s *moderationService) CreateUnverifiedReport(ctx context.Context, addr, bl
 		return nil, core.ErrReportAlreadyOpen
 	}
 	details = core.CutText(details, maxReportDetails)
-	dbReport, err := s.queries.CreateUnverifiedReport(ctx, db.CreateUnverifiedReportParams{
-		BlobHash:     hash,
-		BlobUrl:      blobURL,
-		Reason:       string(reason),
-		Details:      sql.NullString{String: details, Valid: details != ""},
-		CreatedAt:    time.Now().Unix(),
-		ReporterAddr: sql.NullString{String: fp, Valid: true},
+	dbReport, err := s.queries.CreateLimitedReport(ctx, db.CreateLimitedReportParams{
+		ReporterPubkey: sql.NullString{String: reporterPubkey, Valid: !unverified},
+		Unverified:     unverified,
+		BlobHash:       hash,
+		BlobUrl:        blobURL,
+		Reason:         string(reason),
+		Details:        sql.NullString{String: details, Valid: details != ""},
+		CreatedAt:      time.Now().Unix(),
+		ReporterAddr:   sql.NullString{String: fp, Valid: true},
 	})
 	if err != nil {
 		// Two at once from one address: the unique index refuses the second.
-		if again, checkErr := s.queries.HasOpenUnverifiedReport(ctx, db.HasOpenUnverifiedReportParams{
-			BlobHash: hash, ReporterAddr: sql.NullString{String: fp, Valid: true},
-		}); checkErr == nil && again {
+		if again, checkErr := s.openReportFrom(ctx, hash, fp, reason); checkErr == nil && again {
 			return nil, core.ErrReportAlreadyOpen
 		}
 		return nil, err
@@ -99,19 +116,35 @@ func (s *moderationService) CreateUnverifiedReport(ctx context.Context, addr, bl
 	return s.dbReportToCore(dbReport), nil
 }
 
+// openReportFrom tells whether the address already has an open report about
+// the file that makes this one needless. Only another csam report does that to
+// a csam report: otherwise a harmless one, from the same person or from
+// somebody behind the same address, would keep it from being taken.
+func (s *moderationService) openReportFrom(ctx context.Context, hash, fp string, reason core.ReportReason) (bool, error) {
+	addr := sql.NullString{String: fp, Valid: true}
+	if reason == core.ReportReasonCSAM {
+		return s.queries.HasOpenCSAMReportFromAddr(ctx, db.HasOpenCSAMReportFromAddrParams{BlobHash: hash, ReporterAddr: addr})
+	}
+	return s.queries.HasOpenReportFromAddr(ctx, db.HasOpenReportFromAddrParams{BlobHash: hash, ReporterAddr: addr})
+}
+
 // addrFingerprint is a keyed hash of the sender's address. The address itself
 // is never stored; the key lives in the database, made once, so every replica
 // computes the same fingerprint and nobody can reverse it from a table dump
 // without the key.
 func (s *moderationService) addrFingerprint(ctx context.Context, addr string) (string, error) {
-	fresh := make([]byte, 32)
-	if _, err := rand.Read(fresh); err != nil {
-		return "", fmt.Errorf("make report key: %w", err)
-	}
-	if err := s.queries.InsertReportAddrKey(ctx, hex.EncodeToString(fresh)); err != nil {
-		return "", fmt.Errorf("store report key: %w", err)
-	}
 	stored, err := s.queries.GetReportAddrKey(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		fresh := make([]byte, 32)
+		if _, err := rand.Read(fresh); err != nil {
+			return "", fmt.Errorf("make report key: %w", err)
+		}
+		if err := s.queries.InsertReportAddrKey(ctx, hex.EncodeToString(fresh)); err != nil {
+			return "", fmt.Errorf("store report key: %w", err)
+		}
+		// Read back: another replica may have stored its key first.
+		stored, err = s.queries.GetReportAddrKey(ctx)
+	}
 	if err != nil {
 		return "", fmt.Errorf("read report key: %w", err)
 	}

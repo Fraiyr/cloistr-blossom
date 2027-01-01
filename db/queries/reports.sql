@@ -114,22 +114,30 @@ UPDATE reports
 SET hold_set_at = $2, hold_set_by = $3
 WHERE id = $1 AND status = 'preserved' AND hold_set_at IS NULL;
 
--- name: CreateUnverifiedReport :one
-INSERT INTO reports (blob_hash, blob_url, reason, details, status, created_at, unverified, reporter_addr)
-VALUES ($1, $2, $3, $4, 'pending', $5, TRUE, $6)
+-- name: CreateLimitedReport :one
+INSERT INTO reports (reporter_pubkey, blob_hash, blob_url, reason, details, status, created_at, unverified, reporter_addr)
+VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7, $8)
 RETURNING *;
 
--- name: HasOpenUnverifiedReport :one
+-- name: HasOpenReportFromAddr :one
 SELECT EXISTS(
     SELECT 1 FROM reports
-    WHERE blob_hash = $1 AND reporter_addr = $2 AND unverified AND status = 'pending'
+    WHERE blob_hash = $1 AND reporter_addr = $2 AND status = 'pending'
 ) AS open;
 
--- name: CountUnverifiedReportsSince :one
-SELECT COUNT(*) FROM reports WHERE unverified AND created_at >= $1;
+-- name: HasOpenCSAMReportFromAddr :one
+SELECT EXISTS(
+    SELECT 1 FROM reports
+    WHERE blob_hash = $1 AND reporter_addr = $2 AND status = 'pending' AND reason = 'csam'
+) AS open;
 
--- name: CountUnverifiedReportsFromAddrSince :one
-SELECT COUNT(*) FROM reports WHERE unverified AND reporter_addr = $1 AND created_at >= $2;
+-- name: CountLimitedReportsSince :one
+-- Signed and unsigned ones are counted apart, so that a flood of one kind does
+-- not close the other. Reports the server files itself have no address.
+SELECT COUNT(*) FROM reports WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2;
+
+-- name: CountReportsFromAddrSince :one
+SELECT COUNT(*) FROM reports WHERE reporter_addr = $1 AND created_at >= $2;
 
 -- name: InsertReportAddrKey :exec
 INSERT INTO report_addr_key(id, key) VALUES (1, $1)

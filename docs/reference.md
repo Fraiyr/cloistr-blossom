@@ -407,6 +407,13 @@ Paid uploads via Lightning Network (BOLT-11) or Cashu (ecash).
 
 **Report types:** csam, illegal, copyright, abuse, other
 
+**Limits**, for signed and unsigned reports alike, since a key costs nothing to make: 5 reports an hour
+per address (each file named in a signed report counts as one; an IPv6 /64 is one address), one open
+report per file and address (a `csam` report is also taken beside an open one of another kind), 200 an hour for all signed and 200 for all unsigned ones, and 16 KiB per
+request. The file must be one this server has or has removed; a `csam` report is taken either way.
+Refusals: 404 unknown file, 409 already reported, 429 with `Retry-After`. A signed report of which only
+some files were taken answers 200 and says how many.
+
 ### IPFS Pinning
 
 | Method | Path | Auth | Description |

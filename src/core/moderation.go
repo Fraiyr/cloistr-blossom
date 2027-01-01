@@ -33,13 +33,13 @@ var (
 	// ErrReportNotPreserved is returned when a storage hold is recorded for a
 	// report that is not preserved.
 	ErrReportNotPreserved = errors.New("only a preserved report has a storage hold")
-	// ErrReportFileUnknown: an unsigned report names a file this server has
+	// ErrReportFileUnknown: a report from outside names a file this server has
 	// never had (and has not removed).
 	ErrReportFileUnknown = errors.New("this server has no file with that hash")
-	// ErrReportAlreadyOpen: the same address already has an open unsigned
+	// ErrReportAlreadyOpen: the same address already has an open
 	// report about this file.
 	ErrReportAlreadyOpen = errors.New("a report about this file from you is already waiting for review")
-	// ErrReportLimit: too many unsigned reports, from this address or from
+	// ErrReportLimit: too many reports, from this address or from
 	// everyone, in the last hour.
 	ErrReportLimit = errors.New("too many reports were sent in the last hour; please try again later")
 	// ErrReportNotPending is returned when a report already acted on would be
@@ -158,8 +158,13 @@ type RemovedBlob struct {
 
 // ReportService handles content reports.
 type ReportService interface {
-	// CreateReport creates a new report.
+	// CreateReport files a report the server makes itself. It has no limit;
+	// reports from outside go through the two below.
 	CreateReport(ctx context.Context, reporterPubkey, blobHash, blobURL string, reason ReportReason, details string) (*Report, error)
+	// CreateSignedReport files a report signed by reporterPubkey, with the
+	// same limits as an unsigned one. The caller has checked the signature.
+	CreateSignedReport(ctx context.Context, reporterPubkey, addr, blobHash, blobURL string, reason ReportReason, details string) (*Report, error)
+
 	// CreateUnverifiedReport files a report sent without a signature, from
 	// the plain report form. addr is the sender's address; only a keyed
 	// fingerprint of it is stored.

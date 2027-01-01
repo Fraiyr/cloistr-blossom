@@ -10,56 +10,67 @@ import (
 	"database/sql"
 )
 
-const countUnverifiedReportsFromAddrSince = `-- name: CountUnverifiedReportsFromAddrSince :one
-SELECT COUNT(*) FROM reports WHERE unverified AND reporter_addr = $1 AND created_at >= $2
+const countLimitedReportsSince = `-- name: CountLimitedReportsSince :one
+SELECT COUNT(*) FROM reports WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2
 `
 
-type CountUnverifiedReportsFromAddrSinceParams struct {
+type CountLimitedReportsSinceParams struct {
+	Unverified bool
+	CreatedAt  int64
+}
+
+// Signed and unsigned ones are counted apart, so that a flood of one kind does
+// not close the other. Reports the server files itself have no address.
+func (q *Queries) CountLimitedReportsSince(ctx context.Context, arg CountLimitedReportsSinceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countLimitedReportsSince, arg.Unverified, arg.CreatedAt)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countReportsFromAddrSince = `-- name: CountReportsFromAddrSince :one
+SELECT COUNT(*) FROM reports WHERE reporter_addr = $1 AND created_at >= $2
+`
+
+type CountReportsFromAddrSinceParams struct {
 	ReporterAddr sql.NullString
 	CreatedAt    int64
 }
 
-func (q *Queries) CountUnverifiedReportsFromAddrSince(ctx context.Context, arg CountUnverifiedReportsFromAddrSinceParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countUnverifiedReportsFromAddrSince, arg.ReporterAddr, arg.CreatedAt)
+func (q *Queries) CountReportsFromAddrSince(ctx context.Context, arg CountReportsFromAddrSinceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countReportsFromAddrSince, arg.ReporterAddr, arg.CreatedAt)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
 }
 
-const countUnverifiedReportsSince = `-- name: CountUnverifiedReportsSince :one
-SELECT COUNT(*) FROM reports WHERE unverified AND created_at >= $1
-`
-
-func (q *Queries) CountUnverifiedReportsSince(ctx context.Context, createdAt int64) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countUnverifiedReportsSince, createdAt)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const createReport = `-- name: CreateReport :one
-INSERT INTO reports (reporter_pubkey, blob_hash, blob_url, reason, details, status, created_at)
-VALUES ($1, $2, $3, $4, $5, 'pending', $6)
+const createLimitedReport = `-- name: CreateLimitedReport :one
+INSERT INTO reports (reporter_pubkey, blob_hash, blob_url, reason, details, status, created_at, unverified, reporter_addr)
+VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7, $8)
 RETURNING id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by, unverified, reporter_addr
 `
 
-type CreateReportParams struct {
+type CreateLimitedReportParams struct {
 	ReporterPubkey sql.NullString
 	BlobHash       string
 	BlobUrl        string
 	Reason         string
 	Details        sql.NullString
 	CreatedAt      int64
+	Unverified     bool
+	ReporterAddr   sql.NullString
 }
 
-func (q *Queries) CreateReport(ctx context.Context, arg CreateReportParams) (Report, error) {
-	row := q.db.QueryRowContext(ctx, createReport,
+func (q *Queries) CreateLimitedReport(ctx context.Context, arg CreateLimitedReportParams) (Report, error) {
+	row := q.db.QueryRowContext(ctx, createLimitedReport,
 		arg.ReporterPubkey,
 		arg.BlobHash,
 		arg.BlobUrl,
 		arg.Reason,
 		arg.Details,
 		arg.CreatedAt,
+		arg.Unverified,
+		arg.ReporterAddr,
 	)
 	var i Report
 	err := row.Scan(
@@ -86,29 +97,29 @@ func (q *Queries) CreateReport(ctx context.Context, arg CreateReportParams) (Rep
 	return i, err
 }
 
-const createUnverifiedReport = `-- name: CreateUnverifiedReport :one
-INSERT INTO reports (blob_hash, blob_url, reason, details, status, created_at, unverified, reporter_addr)
-VALUES ($1, $2, $3, $4, 'pending', $5, TRUE, $6)
+const createReport = `-- name: CreateReport :one
+INSERT INTO reports (reporter_pubkey, blob_hash, blob_url, reason, details, status, created_at)
+VALUES ($1, $2, $3, $4, $5, 'pending', $6)
 RETURNING id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by, unverified, reporter_addr
 `
 
-type CreateUnverifiedReportParams struct {
-	BlobHash     string
-	BlobUrl      string
-	Reason       string
-	Details      sql.NullString
-	CreatedAt    int64
-	ReporterAddr sql.NullString
+type CreateReportParams struct {
+	ReporterPubkey sql.NullString
+	BlobHash       string
+	BlobUrl        string
+	Reason         string
+	Details        sql.NullString
+	CreatedAt      int64
 }
 
-func (q *Queries) CreateUnverifiedReport(ctx context.Context, arg CreateUnverifiedReportParams) (Report, error) {
-	row := q.db.QueryRowContext(ctx, createUnverifiedReport,
+func (q *Queries) CreateReport(ctx context.Context, arg CreateReportParams) (Report, error) {
+	row := q.db.QueryRowContext(ctx, createReport,
+		arg.ReporterPubkey,
 		arg.BlobHash,
 		arg.BlobUrl,
 		arg.Reason,
 		arg.Details,
 		arg.CreatedAt,
-		arg.ReporterAddr,
 	)
 	var i Report
 	err := row.Scan(
@@ -274,20 +285,39 @@ func (q *Queries) HasCSAMReportSince(ctx context.Context, arg HasCSAMReportSince
 	return reported, err
 }
 
-const hasOpenUnverifiedReport = `-- name: HasOpenUnverifiedReport :one
+const hasOpenCSAMReportFromAddr = `-- name: HasOpenCSAMReportFromAddr :one
 SELECT EXISTS(
     SELECT 1 FROM reports
-    WHERE blob_hash = $1 AND reporter_addr = $2 AND unverified AND status = 'pending'
+    WHERE blob_hash = $1 AND reporter_addr = $2 AND status = 'pending' AND reason = 'csam'
 ) AS open
 `
 
-type HasOpenUnverifiedReportParams struct {
+type HasOpenCSAMReportFromAddrParams struct {
 	BlobHash     string
 	ReporterAddr sql.NullString
 }
 
-func (q *Queries) HasOpenUnverifiedReport(ctx context.Context, arg HasOpenUnverifiedReportParams) (bool, error) {
-	row := q.db.QueryRowContext(ctx, hasOpenUnverifiedReport, arg.BlobHash, arg.ReporterAddr)
+func (q *Queries) HasOpenCSAMReportFromAddr(ctx context.Context, arg HasOpenCSAMReportFromAddrParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasOpenCSAMReportFromAddr, arg.BlobHash, arg.ReporterAddr)
+	var open bool
+	err := row.Scan(&open)
+	return open, err
+}
+
+const hasOpenReportFromAddr = `-- name: HasOpenReportFromAddr :one
+SELECT EXISTS(
+    SELECT 1 FROM reports
+    WHERE blob_hash = $1 AND reporter_addr = $2 AND status = 'pending'
+) AS open
+`
+
+type HasOpenReportFromAddrParams struct {
+	BlobHash     string
+	ReporterAddr sql.NullString
+}
+
+func (q *Queries) HasOpenReportFromAddr(ctx context.Context, arg HasOpenReportFromAddrParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasOpenReportFromAddr, arg.BlobHash, arg.ReporterAddr)
 	var open bool
 	err := row.Scan(&open)
 	return open, err

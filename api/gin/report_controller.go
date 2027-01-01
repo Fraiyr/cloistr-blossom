@@ -152,9 +152,9 @@ var nip56ToReason = map[string]string{
 func submitReportBUD09(services core.Services, log *zap.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// Read request body
-		body, err := io.ReadAll(c.Request.Body)
+		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxReportBody))
 		if err != nil {
-			clerrors.BadRequest(clerrors.CodeInvalidInput, "failed to read request body").WriteResponse(c.Writer)
+			clerrors.BadRequest(clerrors.CodeInvalidInput, "the report could not be read, or is longer than 16 KiB").Abort(c)
 			return
 		}
 
@@ -215,39 +215,69 @@ func submitReportBUD09(services core.Services, log *zap.Logger) gin.HandlerFunc 
 
 		// Create reports for each blob
 		var reportIDs []int32
+		var refused error // why the first refused one was refused
 		for _, br := range blobReports {
-			blobURL := c.Request.Host + "/" + br.hash
+			blobURL := c.Request.Host + "/" + strings.ToLower(br.hash)
 
-			report, err := services.Moderation().CreateReport(
+			report, err := services.Moderation().CreateSignedReport(
 				c.Request.Context(),
 				ev.PubKey, // Reporter pubkey from signed event
+				countedAddr(c.ClientIP()),
 				br.hash,
 				blobURL,
 				core.ReportReason(br.reportType),
 				ev.Content, // Details from event content
 			)
 			if err != nil {
-				log.Warn("failed to create report for blob",
-					zap.String("hash", br.hash),
-					zap.Error(err))
+				if refused == nil {
+					refused = err
+				}
+				if errors.Is(err, core.ErrReportLimit) {
+					refused = err // the rest would get the same answer
+					break
+				}
+				if !errors.Is(err, core.ErrReportFileUnknown) && !errors.Is(err, core.ErrReportAlreadyOpen) {
+					log.Error("could not store a signed report", zap.Error(err))
+				}
 				continue
 			}
 			reportIDs = append(reportIDs, report.ID)
 		}
+		if errors.Is(refused, core.ErrReportLimit) {
+			c.Header("Retry-After", "3600")
+		}
 
 		if len(reportIDs) == 0 {
-			clerrors.InternalError(clerrors.CodeInternalError, "failed to create any reports").Abort(c)
+			switch {
+			case errors.Is(refused, core.ErrReportFileUnknown):
+				clerrors.New(clerrors.CodeResourceNotFound, refused.Error(), http.StatusNotFound).Abort(c)
+			case errors.Is(refused, core.ErrReportAlreadyOpen):
+				clerrors.New(clerrors.CodeResourceConflict, refused.Error(), http.StatusConflict).Abort(c)
+			case errors.Is(refused, core.ErrReportLimit):
+				clerrors.New(clerrors.CodeRateLimitExceeded, refused.Error(), http.StatusTooManyRequests).Abort(c)
+			default:
+				clerrors.InternalError(clerrors.CodeInternalError, "failed to create any reports").Abort(c)
+			}
 			return
 		}
 
-		log.Info("BUD-09 report submitted",
-			zap.String("reporter", ev.PubKey),
+		log.Info("signed report submitted",
 			zap.Int("blob_count", len(blobReports)),
 			zap.Int("reports_created", len(reportIDs)))
 
+		// Say so when only some were taken: the sender must be able to send
+		// the rest again.
+		msg := fmt.Sprintf("Report submitted successfully for %d blob(s)", len(reportIDs))
+		if left := len(blobReports) - len(reportIDs); left > 0 {
+			why := "they could not be saved"
+			if errors.Is(refused, core.ErrReportLimit) || errors.Is(refused, core.ErrReportFileUnknown) || errors.Is(refused, core.ErrReportAlreadyOpen) {
+				why = refused.Error()
+			}
+			msg = fmt.Sprintf("Report submitted for %d of %d blobs; %d not taken: %s", len(reportIDs), len(blobReports), left, why)
+		}
 		c.JSON(http.StatusOK, BUD09ReportResponse{
 			Success:   true,
-			Message:   fmt.Sprintf("Report submitted successfully for %d blob(s)", len(reportIDs)),
+			Message:   msg,
 			ReportIDs: reportIDs,
 		})
 	}
