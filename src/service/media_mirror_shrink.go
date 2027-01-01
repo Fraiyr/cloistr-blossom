@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/gif"
@@ -37,6 +38,14 @@ func (s *mediaMirrorService) shrink(ctx context.Context, data []byte, mime strin
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, "", core.NewMirrorError(core.MirrorStatusRefused, core.MirrorReasonNotAnImage, err.Error())
+	}
+	if mime == "image/webp" && !animated(data) {
+		// An extended WebP can state a 1 x 1 canvas around a huge frame, and
+		// the decoder allocates for the frame.
+		w, h, ok := webpFrameDims(data)
+		if !ok || int64(w)*int64(h) > s.config.MaxPixels {
+			return nil, "", core.NewMirrorError(core.MirrorStatusRefused, core.MirrorReasonTooManyPixels, fmt.Sprintf("webp frame %dx%d", w, h))
+		}
 	}
 	if mime == "image/jpeg" && jpegScanCount(data) > maxMirrorJPEGScans {
 		// Each scan is decoded again in full; hundreds keep the processor busy.
@@ -167,4 +176,29 @@ func jpegScanCount(data []byte) int {
 		}
 	}
 	return n
+}
+
+func animated(data []byte) bool { return isAnimated(data, "image/webp") }
+
+// webpFrameDims reads the size of a WebP's first frame (VP8L or VP8 chunk).
+func webpFrameDims(src []byte) (w, h int, ok bool) {
+	if len(src) < 12 || string(src[:4]) != "RIFF" || string(src[8:12]) != "WEBP" {
+		return 0, 0, false
+	}
+	for i := 12; i+8 <= len(src); {
+		id, n := string(src[i:i+4]), int(binary.LittleEndian.Uint32(src[i+4:i+8]))
+		d := src[i+8:]
+		switch {
+		case id == "VP8L" && len(d) >= 5 && d[0] == 0x2f:
+			bits := binary.LittleEndian.Uint32(d[1:5])
+			return int(bits&0x3FFF) + 1, int(bits>>14&0x3FFF) + 1, true
+		case id == "VP8 " && len(d) >= 10:
+			return int(binary.LittleEndian.Uint16(d[6:8]) & 0x3FFF), int(binary.LittleEndian.Uint16(d[8:10]) & 0x3FFF), true
+		}
+		if n < 0 || n > len(src) {
+			return 0, 0, false
+		}
+		i += 8 + n + n%2
+	}
+	return 0, 0, false
 }

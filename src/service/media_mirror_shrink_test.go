@@ -239,3 +239,51 @@ func TestMirrorRefusesAJPEGWithTooManyScans(t *testing.T) {
 	_, err := svc.get(t, serveBytes(t, bomb))
 	assertMirrorError(t, err, core.MirrorStatusRefused, core.MirrorReasonTooManyPixels)
 }
+
+// VP8X canvas 1x1 around a lossless frame of w x h, every pixel one colour (0 bits each).
+func webpFrameLie(w, h int) []byte {
+	var acc uint64
+	var n uint
+	var vp []byte
+	put := func(v uint64, k uint) {
+		acc |= v << n
+		n += k
+		for n >= 8 {
+			vp = append(vp, byte(acc))
+			acc >>= 8
+			n -= 8
+		}
+	}
+	put(0x2f, 8)
+	put(uint64(w-1), 14)
+	put(uint64(h-1), 14)
+	put(0, 1)
+	put(0, 3)
+	put(0, 1) // no transform
+	put(0, 1) // no colour cache
+	put(0, 1) // no meta huffman
+	for i := 0; i < 5; i++ {
+		put(1, 1)
+		put(0, 1)
+		put(0, 1)
+		put(0, 1)
+	}
+	put(0, 32)
+	put(0, 8)
+	if len(vp)%2 == 1 {
+		vp = append(vp, 0)
+	}
+	chunk := func(id string, d []byte) []byte {
+		return append(binary.LittleEndian.AppendUint32([]byte(id), uint32(len(d))), d...)
+	}
+	body := append([]byte("WEBP"), chunk("VP8X", make([]byte, 10))...)
+	body = append(body, chunk("VP8L", vp)...)
+	return chunk("RIFF", body)
+}
+
+// An extended WebP stating a 1 x 1 canvas around a 16,000 x 16,000 frame.
+func TestMirrorChecksTheWebPFrameNotTheCanvas(t *testing.T) {
+	svc, _ := newMirrorHarness(t, nil)
+	_, err := svc.get(t, serveBytes(t, webpFrameLie(16000, 16000)))
+	assertMirrorError(t, err, core.MirrorStatusRefused, core.MirrorReasonTooManyPixels)
+}
