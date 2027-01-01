@@ -1,6 +1,7 @@
 package gin
 
 import (
+	"io"
 	"bytes"
 	"context"
 	"errors"
@@ -223,6 +224,30 @@ func getBlob(
 				ctx.Status(http.StatusOK)
 				metrics.DownloadsTotal.WithLabelValues("success").Inc()
 				metrics.DownloadBytes.Add(float64(len(cached)))
+				return
+			}
+		}
+
+		// A plain download is streamed from the object store: Range, HEAD-like
+		// conditional requests and Content-Length come from ServeContent, and
+		// memory stays at the copy buffer. What cannot be streamed (a file
+		// this server encrypted, one held only in the database) goes on below,
+		// whole and under the budget.
+		if !needsProcessing {
+			if st, err := services.Blob().OpenStream(ctx.Request.Context(), hash); err == nil {
+				defer st.Content.Close()
+				contentType := blobContentType(st.Blob.Type, func() []byte {
+					head := make([]byte, 3072)
+					n, _ := io.ReadFull(st.Content, head)
+					_, _ = st.Content.Seek(0, io.SeekStart)
+					return head[:n]
+				})
+				setSecurityHeaders(ctx, contentType, hash)
+				ctx.Header("Content-Type", contentType)
+				ctx.Header("ETag", `"`+hash+`"`)
+				http.ServeContent(ctx.Writer, ctx.Request, "", time.Unix(st.Blob.Uploaded, 0), st.Content)
+				metrics.DownloadsTotal.WithLabelValues("success").Inc()
+				metrics.DownloadBytes.Add(float64(st.Blob.Size))
 				return
 			}
 		}

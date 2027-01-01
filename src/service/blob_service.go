@@ -472,6 +472,30 @@ func (r *blobService) Peek(ctx context.Context, sha256 string, n int) ([]byte, e
 	return full.Blob, nil
 }
 
+// OpenStream opens a served file for streaming from the object store. The
+// record decides, exactly as for GetFromHash, whether the file is served at
+// all. A file this server encrypted must be decrypted whole; a file whose
+// object is missing (held only in the database) or whose object size does
+// not match the record goes the whole-file way, which knows what to do.
+func (r *blobService) OpenStream(ctx context.Context, sha256 string) (*core.BlobStream, error) {
+	rg, ok := r.storage.(storage.RangeGetter)
+	if r.storage == nil || !ok {
+		return nil, core.ErrNotStreamable
+	}
+	desc, err := r.GetDescriptor(ctx, sha256)
+	if err != nil {
+		return nil, err
+	}
+	if desc.EncryptionMode == core.EncryptionModeServer || desc.Size <= 0 {
+		return nil, core.ErrNotStreamable
+	}
+	size, err := r.storage.Size(ctx, sha256)
+	if err != nil || size != desc.Size {
+		return nil, core.ErrNotStreamable
+	}
+	return &core.BlobStream{Blob: desc, Content: storage.NewRangeReadSeeker(ctx, rg, sha256, size)}, nil
+}
+
 func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blob, error) {
 	dbBlob, err := r.queries.GetBlobFromHash(ctx, sha256)
 	if err != nil {

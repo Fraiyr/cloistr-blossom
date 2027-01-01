@@ -133,6 +133,10 @@ func (m *mockBlobStorage) Peek(ctx context.Context, sha256 string, n int) ([]byt
 	return nil, nil
 }
 
+func (m *mockBlobStorage) OpenStream(ctx context.Context, sha256 string) (*core.BlobStream, error) {
+	return nil, core.ErrNotStreamable
+}
+
 func (m *mockBlobStorage) HasReference(ctx context.Context, pubkey string, sha256 string) (bool, error) {
 	if refs, exists := m.references[sha256]; exists {
 		return refs[pubkey], nil

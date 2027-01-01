@@ -53,6 +53,11 @@ type oneBlobStorage struct {
 	fullReads int
 }
 
+// OpenStream: this fake serves whole files only.
+func (m *oneBlobStorage) OpenStream(context.Context, string) (*core.BlobStream, error) {
+	return nil, core.ErrNotStreamable
+}
+
 // Peek answers from the same content as GetFromHash.
 func (m *oneBlobStorage) Peek(ctx context.Context, sha256 string, n int) ([]byte, error) {
 	b, err := m.GetFromHash(ctx, sha256)
