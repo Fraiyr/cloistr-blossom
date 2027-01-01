@@ -54,9 +54,8 @@ func (h *WebSocketHandler) wsConnect() gin.HandlerFunc {
 		// connection; a feed is meant to stay open, and pings detect a dead peer.
 		_ = conn.SetDeadline(time.Time{})
 
-		h.log.Info("websocket connection established",
-			zap.String("pubkey", pubkey),
-			zap.String("remote_addr", ctx.ClientIP()))
+		// No key and no address: together they say who was where.
+		h.log.Info("websocket connection established")
 
 		// gin pools its contexts and reuses this one once the handler returns,
 		// while the goroutines below can still be running. Hand them the

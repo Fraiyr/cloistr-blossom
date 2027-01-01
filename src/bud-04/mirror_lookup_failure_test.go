@@ -17,6 +17,11 @@ import (
 
 type unreachableBlobs struct{ core.BlobStorage }
 
+// GetDescriptor fails the same way: the store cannot be reached.
+func (u unreachableBlobs) GetDescriptor(ctx context.Context, h string) (*core.Blob, error) {
+	return u.GetFromHash(ctx, h)
+}
+
 func (unreachableBlobs) GetFromHash(context.Context, string) (*core.Blob, error) {
 	return nil, fmt.Errorf("%w: connection refused", core.ErrBlobUnavailable)
 }
