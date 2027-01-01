@@ -2,6 +2,7 @@ package gin
 
 import (
 	"bytes"
+	"fmt"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
@@ -44,6 +45,15 @@ func TestDownloadIsStreamedWithRange(t *testing.T) {
 	w = e.get("/"+hash, map[string]string{"Range": "bytes=-5"})
 	require.Equal(t, http.StatusPartialContent, w.Code)
 	require.Equal(t, data[len(data)-5:], w.Body.Bytes())
+
+	// Many ranges in one request: the whole file, one read.
+	many := "bytes=0-0"
+	for i := 1; i < 901; i++ {
+		many += fmt.Sprintf(",%d-%d", i*2, i*2)
+	}
+	w = e.get("/"+hash, map[string]string{"Range": many})
+	require.Equal(t, http.StatusOK, w.Code)
+	require.True(t, bytes.Equal(data, w.Body.Bytes()))
 }
 
 // Streaming holds the copy buffer, not the file: 9 MB served with far less

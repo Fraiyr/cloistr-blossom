@@ -1,11 +1,11 @@
 package gin
 
 import (
-	"io"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"strconv"
@@ -245,9 +245,17 @@ func getBlob(
 				setSecurityHeaders(ctx, contentType, hash)
 				ctx.Header("Content-Type", contentType)
 				ctx.Header("ETag", `"`+hash+`"`)
-				http.ServeContent(ctx.Writer, ctx.Request, "", time.Unix(st.Blob.Uploaded, 0), st.Content)
+				// One range per request: each range is its own read from the
+				// store, so a request naming hundreds would cost hundreds.
+				// With more than one, the whole file is the answer (RFC 9110
+				// lets a server ignore Range).
+				if strings.Contains(ctx.Request.Header.Get("Range"), ",") {
+					ctx.Request.Header.Del("Range")
+				}
+				counted := &countingResponse{ResponseWriter: ctx.Writer}
+				http.ServeContent(counted, ctx.Request, "", time.Unix(st.Blob.Uploaded, 0), st.Content)
 				metrics.DownloadsTotal.WithLabelValues("success").Inc()
-				metrics.DownloadBytes.Add(float64(st.Blob.Size))
+				metrics.DownloadBytes.Add(float64(counted.n)) // what was sent: a range, or nothing for a 304
 				return
 			}
 		}
@@ -436,3 +444,15 @@ func abortDownloadsBusy(ctx *gin.Context) {
 // slotFetchTimeout bounds reading the stored file while the decode slot is
 // held, so a hanging object store cannot block every thumbnail.
 const slotFetchTimeout = 10 * time.Second
+
+// countingResponse counts the body bytes written, for the download figure.
+type countingResponse struct {
+	http.ResponseWriter
+	n int64
+}
+
+func (c *countingResponse) Write(p []byte) (int, error) {
+	n, err := c.ResponseWriter.Write(p)
+	c.n += int64(n)
+	return n, err
+}

@@ -76,6 +76,8 @@ quota:
 #   presigned_expiry: "1h"
 #
 #   # Redirect to CDN instead of proxying content
+#   # BREAKS DOWNLOADS THROUGH STASH: Stash's server follows no redirects
+#   # (from its release of 2027-01). Do not turn this on while Stash serves files.
 #   # true: Returns 302 redirect to CDN URL (saves bandwidth)
 #   # false: Proxies content through the API (maintains control)
 #   redirect: true
