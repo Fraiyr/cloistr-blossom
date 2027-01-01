@@ -2,9 +2,15 @@ package media
 
 import (
 	"bytes"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
+
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/disintegration/imaging"
+	"golang.org/x/image/webp"
 	"image"
 	"sync/atomic"
 	"time"
@@ -19,6 +25,10 @@ const (
 	// MaxDecodePixels is the largest canvas decoded (12 Mpx, about 100 MB at
 	// 8 bytes a pixel). The pods have 1 GiB.
 	MaxDecodePixels = 12_000_000
+	// MaxDecodeSide: resizing builds a table for every pixel of the long
+	// side (about 96 bytes each), so a 12,000,000 x 1 strip at the pixel
+	// limit still took 1.16 GB.
+	MaxDecodeSide = 16384
 	// MaxProcessBytes: a stored file larger than this is never processed,
 	// and callers refuse it from its recorded size before fetching it.
 	MaxProcessBytes = 30 << 20
@@ -50,16 +60,24 @@ var (
 // checkDecodable refuses, from the header and the markers alone, a picture
 // that would cost too much to decode.
 func checkDecodable(src []byte) (image.Config, string, error) {
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(src))
+	// Only these four, decided from the bytes, before anything else. The
+	// picture library also registers TIFF and BMP, and a tiled TIFF gets
+	// round the size check.
+	format := sniffFormat(src)
+	if format == "" {
+		return image.Config{}, "", fmt.Errorf("%w: decode image: not a jpeg, png, gif or webp picture", ErrImageTooLarge)
+	}
+	cfg, err := decodeConfigAs(format, src)
 	if err != nil {
 		return cfg, format, fmt.Errorf("decode image: %w", err)
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > MaxDecodePixels {
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxDecodeSide || cfg.Height > MaxDecodeSide ||
+		int64(cfg.Width)*int64(cfg.Height) > MaxDecodePixels {
 		return cfg, format, fmt.Errorf("%w: %dx%d is over %d pixels", ErrImageTooLarge, cfg.Width, cfg.Height, MaxDecodePixels)
 	}
 	if format == "webp" {
 		w, h, ok := webpFrameSize(src)
-		if !ok || w <= 0 || h <= 0 || int64(w)*int64(h) > MaxDecodePixels {
+		if !ok || w <= 0 || h <= 0 || w > MaxDecodeSide || h > MaxDecodeSide || int64(w)*int64(h) > MaxDecodePixels {
 			return cfg, format, fmt.Errorf("%w: webp frame %dx%d", ErrImageTooLarge, w, h)
 		}
 	}
@@ -162,4 +180,144 @@ func SnapSize(n int) int {
 		}
 	}
 	return allowedSizes[len(allowedSizes)-1]
+}
+
+// sniffFormat names the picture type from its first bytes, for the four
+// types this server processes, or "" for anything else.
+func sniffFormat(src []byte) string {
+	switch {
+	case len(src) >= 3 && src[0] == 0xFF && src[1] == 0xD8 && src[2] == 0xFF:
+		return "jpeg"
+	case len(src) >= 8 && string(src[:8]) == "\x89PNG\r\n\x1a\n":
+		return "png"
+	case len(src) >= 6 && (string(src[:6]) == "GIF87a" || string(src[:6]) == "GIF89a"):
+		return "gif"
+	case len(src) >= 12 && string(src[:4]) == "RIFF" && string(src[8:12]) == "WEBP":
+		return "webp"
+	}
+	return ""
+}
+
+// decodeConfigAs and decodeAs call the decoder for exactly that format, never
+// the general one that tries every registered format.
+func decodeConfigAs(format string, src []byte) (image.Config, error) {
+	r := bytes.NewReader(src)
+	switch format {
+	case "jpeg":
+		return jpeg.DecodeConfig(r)
+	case "png":
+		return png.DecodeConfig(r)
+	case "gif":
+		return gif.DecodeConfig(r)
+	case "webp":
+		return webp.DecodeConfig(r)
+	}
+	return image.Config{}, fmt.Errorf("%w: unsupported format", ErrImageTooLarge)
+}
+
+func decodeAs(format string, src []byte) (image.Image, error) {
+	r := bytes.NewReader(src)
+	switch format {
+	case "jpeg":
+		img, err := jpeg.Decode(r)
+		if err != nil {
+			return nil, err
+		}
+		// Re-encoding drops EXIF, so apply its orientation to the pixels or
+		// a portrait phone photo comes back sideways.
+		return orient(img, jpegOrientation(src)), nil
+	case "png":
+		return png.Decode(r)
+	case "gif":
+		return gif.Decode(r) // first frame only
+	case "webp":
+		return webp.Decode(r)
+	}
+	return nil, fmt.Errorf("%w: unsupported format", ErrImageTooLarge)
+}
+
+// Reserve takes the decode slot ahead of fetching a stored file, so that
+// requests waiting in the queue hold no memory. The caller passes
+// SlotHeld in ProcessOptions and calls release when done.
+func Reserve() (release func(), err error) {
+	if decodeWaiting.Add(1) > maxDecodeWaiting+1 {
+		decodeWaiting.Add(-1)
+		return nil, ErrImageBusy
+	}
+	timer := time.NewTimer(decodeWait)
+	defer timer.Stop()
+	select {
+	case decodeSlot <- struct{}{}:
+		return func() { <-decodeSlot; decodeWaiting.Add(-1) }, nil
+	case <-timer.C:
+		decodeWaiting.Add(-1)
+		return nil, ErrImageBusy
+	}
+}
+
+// jpegOrientation reads the EXIF orientation (1 to 8) of a JPEG, or 1.
+func jpegOrientation(src []byte) int {
+	for i := 2; i+4 <= len(src) && src[i] == 0xFF; {
+		marker, n := src[i+1], int(binary.BigEndian.Uint16(src[i+2:i+4]))
+		if marker == 0xDA || n < 2 || i+2+n > len(src) {
+			return 1
+		}
+		seg := src[i+4 : i+2+n]
+		if marker == 0xE1 && len(seg) > 14 && string(seg[:6]) == "Exif\x00\x00" {
+			return exifOrientation(seg[6:])
+		}
+		i += 2 + n
+	}
+	return 1
+}
+
+func exifOrientation(t []byte) int {
+	var bo binary.ByteOrder
+	switch string(t[:2]) {
+	case "II":
+		bo = binary.LittleEndian
+	case "MM":
+		bo = binary.BigEndian
+	default:
+		return 1
+	}
+	ifd := int(bo.Uint32(t[4:8]))
+	if ifd+2 > len(t) {
+		return 1
+	}
+	count := int(bo.Uint16(t[ifd : ifd+2]))
+	for k := 0; k < count; k++ {
+		e := ifd + 2 + 12*k
+		if e+12 > len(t) {
+			return 1
+		}
+		if bo.Uint16(t[e:e+2]) == 0x0112 {
+			if v := int(bo.Uint16(t[e+8 : e+10])); v >= 1 && v <= 8 {
+				return v
+			}
+			return 1
+		}
+	}
+	return 1
+}
+
+// orient turns the pixels the way the EXIF orientation says.
+func orient(img image.Image, o int) image.Image {
+	switch o {
+	case 2:
+		return imaging.FlipH(img)
+	case 3:
+		return imaging.Rotate180(img)
+	case 4:
+		return imaging.FlipV(img)
+	case 5:
+		return imaging.Transpose(img)
+	case 6:
+		return imaging.Rotate270(img)
+	case 7:
+		return imaging.Transverse(img)
+	case 8:
+		return imaging.Rotate90(img)
+	}
+	return img
 }

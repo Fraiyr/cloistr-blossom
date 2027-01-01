@@ -127,7 +127,7 @@ func allocatedMB(f func()) uint64 {
 // cloistr-audit: a 107-byte PNG of 40,000 x 1 took 4.5 GB for a square
 // thumbnail, because Fill scaled the short side up before cropping.
 func TestProcessSquareThumbnailOfAStripIsCheap(t *testing.T) {
-	for _, wh := range [][2]int{{40000, 1}, {1, 40000}, {10000, 3}} {
+	for _, wh := range [][2]int{{MaxDecodeSide, 1}, {1, MaxDecodeSide}, {10000, 3}} {
 		src := stripPNG(t, wh[0], wh[1])
 		var res *ProcessResult
 		var err error
@@ -228,4 +228,73 @@ func zzWebPFrame(w, h int) []byte {
 	body := append([]byte("WEBP"), chunk("VP8X", make([]byte, 10))...)
 	body = append(body, chunk("VP8L", vp)...)
 	return chunk("RIFF", body)
+}
+
+// cloistr-pr: a tiled TIFF got round the header check (127 KB, 514 MB). Only
+// jpeg, png, gif and webp are processed, decided from the bytes.
+func TestProcessOnlyTheFourFormats(t *testing.T) {
+	for name, src := range map[string][]byte{
+		"tiff": append([]byte("II*\x00\x08\x00\x00\x00"), make([]byte, 64)...),
+		"bmp":  append([]byte("BM"), make([]byte, 64)...),
+		"text": []byte("hello, this is not a picture"),
+	} {
+		if _, err := NewImageProcessor().Process(bytes.NewReader(src), ProcessOptions{Width: 64}); !errors.Is(err, ErrImageTooLarge) {
+			t.Errorf("%s: err = %v, want refused", name, err)
+		}
+	}
+	samples := map[string][]byte{"jpeg": jpegWithScans(t, 0), "png": stripPNG(t, 4, 4), "gif": []byte("GIF89a\x01\x00"), "webp": zzWebPFrame(4, 4)}
+	for f, src := range samples {
+		if got := sniffFormat(src); got != f {
+			t.Errorf("%s recognised as %q", f, got)
+		}
+	}
+}
+
+// cloistr-audit: a 12,000,000 x 1 PNG sits at the pixel limit, and resizing
+// builds a table for every pixel of its long side (1.16 GB for ?width=2048).
+func TestProcessRefusesAVeryLongSide(t *testing.T) {
+	for _, wh := range [][2]int{{12_000_000, 1}, {1, 12_000_000}, {MaxDecodeSide + 1, 1}} {
+		src := stripPNG(t, wh[0], wh[1])
+		for _, o := range []ProcessOptions{{Width: 2048}, {Height: 2048}, {Width: 150, Height: 150, Crop: true}} {
+			var err error
+			mb := allocatedMB(func() { _, err = NewImageProcessor().Process(bytes.NewReader(src), o) })
+			if !errors.Is(err, ErrImageTooLarge) || mb > 40 {
+				t.Fatalf("%dx%d %+v: err=%v, %d MB", wh[0], wh[1], o, err, mb)
+			}
+		}
+	}
+	if _, err := NewImageProcessor().Process(bytes.NewReader(stripPNG(t, MaxDecodeSide, 1)), ProcessOptions{Width: 150, Height: 150, Crop: true}); err != nil {
+		t.Fatalf("exactly at the side limit: %v", err)
+	}
+}
+
+// A portrait phone photo (EXIF orientation 6) comes back upright.
+func TestProcessAppliesJPEGOrientation(t *testing.T) {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 40, 20)), nil); err != nil {
+		t.Fatal(err)
+	}
+	// APP1 Exif, big-endian TIFF, one IFD entry: 0x0112 SHORT 1 = 6.
+	tiff := []byte("MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00")
+	payload := append([]byte("Exif\x00\x00"), tiff...)
+	seg := []byte{0xFF, 0xE1, byte((len(payload) + 2) >> 8), byte(len(payload) + 2)}
+	src := append(append(append([]byte{}, buf.Bytes()[:2]...), seg...), payload...)
+	src = append(src, buf.Bytes()[2:]...)
+	if jpegOrientation(src) != 6 {
+		t.Fatalf("orientation %d, want 6", jpegOrientation(src))
+	}
+	res, err := NewImageProcessor().Process(bytes.NewReader(src), ProcessOptions{Format: FormatPNG})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Width != 20 || res.Height != 40 {
+		t.Fatalf("got %dx%d, want 20x40 (turned upright)", res.Width, res.Height)
+	}
+}
+
+func TestProcessNeverWritesGIF(t *testing.T) {
+	res, err := NewImageProcessor().Process(bytes.NewReader(stripPNG(t, 8, 8)), ProcessOptions{Format: FormatGIF})
+	if err != nil || res.Format != FormatPNG {
+		t.Fatalf("got %v, %v", res, err)
+	}
 }

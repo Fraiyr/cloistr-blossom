@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"image"
-	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"io"
 
 	"github.com/disintegration/imaging"
-	"golang.org/x/image/webp"
 )
 
 // ImageFormat represents an output image format.
@@ -66,6 +64,9 @@ type ProcessOptions struct {
 	Format  ImageFormat // Output format
 	Quality int         // Output quality (1-100, 0 = default)
 	Crop    bool        // Center crop to exact dimensions
+	// SlotHeld: the caller took the decode slot with Reserve before fetching
+	// the file.
+	SlotHeld bool
 }
 
 // ProcessResult contains the result of image processing.
@@ -101,7 +102,11 @@ func (p *ImageProcessor) Process(data io.Reader, opts ProcessOptions) (*ProcessR
 		return nil, err
 	}
 	// The slot covers decoding, resizing and encoding: each costs memory in
-	// proportion to the picture.
+	// proportion to the picture. A caller that fetched the file after
+	// Reserve already holds it.
+	if opts.SlotHeld {
+		return p.process(src, format, opts)
+	}
 	return withDecodeSlot(func() (*ProcessResult, error) { return p.process(src, format, opts) })
 }
 
@@ -109,7 +114,7 @@ func (p *ImageProcessor) Process(data io.Reader, opts ProcessOptions) (*ProcessR
 func (p *ImageProcessor) process(src []byte, format string, opts ProcessOptions) (*ProcessResult, error) {
 	// Re-encoding drops EXIF, so apply its orientation to the pixels first or
 	// a portrait phone photo comes back sideways.
-	img, err := imaging.Decode(bytes.NewReader(src), imaging.AutoOrientation(true))
+	img, err := decodeAs(format, src)
 	if err != nil {
 		return nil, fmt.Errorf("decode image: %w", err)
 	}
@@ -177,7 +182,10 @@ func (p *ImageProcessor) process(src []byte, format string, opts ProcessOptions)
 		encoder := png.Encoder{CompressionLevel: png.DefaultCompression}
 		err = encoder.Encode(&buf, img)
 	case FormatGIF:
-		err = gif.Encode(&buf, img, nil)
+		// Not an output: encoding a GIF quantizes every pixel and took 12 s
+		// at the pixel limit. PNG keeps what a still GIF shows.
+		err = (&png.Encoder{CompressionLevel: png.DefaultCompression}).Encode(&buf, img)
+		outputFormat = FormatPNG
 	case FormatWebP:
 		// WebP encoding not directly supported by standard library
 		// Fall back to JPEG for now
@@ -246,7 +254,7 @@ func DecodeWebP(data io.Reader) (image.Image, error) {
 	if _, _, err := checkDecodable(src); err != nil {
 		return nil, err
 	}
-	return withDecodeSlot(func() (image.Image, error) { return webp.Decode(bytes.NewReader(src)) })
+	return withDecodeSlot(func() (image.Image, error) { return decodeAs("webp", src) })
 }
 
 // FormatToContentType converts an ImageFormat to its MIME content type.

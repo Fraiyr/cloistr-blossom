@@ -319,7 +319,7 @@ func abortImageLimit(ctx *gin.Context, err error) bool {
 		clerrors.New(clerrors.CodeServiceUnavailable, "pictures are being processed for others; please try again in a few seconds", http.StatusServiceUnavailable).Abort(ctx)
 		return true
 	case errors.Is(err, media.ErrImageTooLarge):
-		clerrors.New(clerrors.CodeValidationFailed, "this picture is too large to resize here; the original file is unaffected", http.StatusUnprocessableEntity).Abort(ctx)
+		clerrors.New(clerrors.CodeValidationFailed, "this picture cannot be resized here; the original file is unaffected", http.StatusUnprocessableEntity).Abort(ctx)
 		return true
 	}
 	return false

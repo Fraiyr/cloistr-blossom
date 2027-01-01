@@ -143,6 +143,13 @@ func (s *mediaService) GetThumbnail(ctx context.Context, hash string, width, hei
 	if desc, err := s.blobs.GetDescriptor(ctx, hash); err == nil && desc.Size > media.MaxProcessBytes {
 		return nil, fmt.Errorf("thumbnail of %d bytes: %w", desc.Size, media.ErrImageTooLarge)
 	}
+	// The place in the decode queue first, then the file: a request that
+	// waits holds no memory.
+	release, err := media.Reserve()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	original, err := s.blobs.GetFromHash(ctx, hash)
 	if err != nil {
 		return nil, fmt.Errorf("get blob: %w", err)
@@ -153,10 +160,11 @@ func (s *mediaService) GetThumbnail(ctx context.Context, hash string, width, hei
 
 	// Generate thumbnail
 	result, err := s.processor.Process(bytes.NewReader(original.Blob), media.ProcessOptions{
-		Width:  width,
-		Height: height,
-		Crop:   true,
-		Format: media.FormatJPEG,
+		Width:    width,
+		Height:   height,
+		Crop:     true,
+		Format:   media.FormatJPEG,
+		SlotHeld: true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("generate thumbnail: %w", err)

@@ -558,6 +558,8 @@ func TestMediaService_MultipleFormats(t *testing.T) {
 			// WebP might fall back to JPEG
 			if format == FormatWebP {
 				assert.Contains(t, []ImageFormat{FormatJPEG, FormatWebP}, result.Format)
+			} else if format == FormatGIF {
+				assert.Equal(t, FormatPNG, result.Format, "GIF is not an output")
 			} else {
 				assert.Equal(t, format, result.Format)
 			}

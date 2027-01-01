@@ -110,9 +110,9 @@ func processOptionsFromQuery(ctx *gin.Context) (media.ProcessOptions, bool) {
 		opts.Format = media.FormatPNG
 	case "webp":
 		opts.Format = media.FormatWebP
-	case "gif":
-		opts.Format = media.FormatGIF
 	}
+	// "gif" is not an output any more: an animated original is served as it
+	// is, and a resize of a GIF comes back as PNG.
 
 	return opts, opts.Width > 0 || opts.Height > 0 || opts.Format != ""
 }
@@ -224,6 +224,17 @@ func getBlob(
 			}
 		}
 
+		// Take the place in the decode queue before fetching the file, so a
+		// request that waits holds no memory.
+		if needsProcessing && exists {
+			release, err := media.Reserve()
+			if err != nil {
+				abortImageLimit(ctx, err)
+				return
+			}
+			defer release()
+			opts.SlotHeld = true
+		}
 		blob, err := bud01.GetBlob(
 			ctx.Request.Context(),
 			services,

@@ -43,7 +43,7 @@ func (e *preserveEnv) uploadAs(sk string, data []byte) string {
 // thumbnail, through /thumb and through ?thumbnail=small.
 func TestThumbnailOfAStripIsCheapOnEveryRoute(t *testing.T) {
 	e := newPreserveEnv(t)
-	for _, wh := range [][2]int{{40000, 1}, {1, 40000}} {
+	for _, wh := range [][2]int{{16384, 1}, {1, 16384}} {
 		m := image.NewPaletted(image.Rect(0, 0, wh[0], wh[1]), color.Palette{color.Black, color.White})
 		var b bytes.Buffer
 		require.NoError(t, png.Encode(&b, m))
@@ -58,4 +58,19 @@ func TestThumbnailOfAStripIsCheapOnEveryRoute(t *testing.T) {
 			require.Less(t, (z.TotalAlloc-a.TotalAlloc)>>20, uint64(40), "%dx%d %s allocated too much", wh[0], wh[1], path)
 		}
 	}
+}
+
+// Over the side limit: /thumb says so plainly, a resize query gets the
+// original file, and neither decodes it.
+func TestAStripOverTheLimitIsNeverDecoded(t *testing.T) {
+	e := newPreserveEnv(t)
+	m := image.NewPaletted(image.Rect(0, 0, 40000, 1), color.Palette{color.Black, color.White})
+	var b bytes.Buffer
+	require.NoError(t, png.Encode(&b, m))
+	hash := e.uploadAs(e.alice, b.Bytes())
+	w := e.call(http.MethodGet, "/"+hash+"/thumb", nil)
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+	w = e.call(http.MethodGet, "/"+hash+"?thumbnail=small", nil)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, b.Bytes(), w.Body.Bytes(), "the original file")
 }
