@@ -516,8 +516,12 @@ func TestMediaService_ConcurrentAccess(t *testing.T) {
 				Width:  200,
 				Height: 200,
 			}
+			// One decode runs at a time with a short queue; a request past
+			// the queue is told to try again. Nothing else may go wrong.
 			_, err := service.GetImage(ctx, hash, opts)
-			assert.NoError(t, err)
+			if err != nil {
+				assert.ErrorIs(t, err, ErrImageBusy)
+			}
 			done <- true
 		}(i)
 	}
@@ -554,6 +558,8 @@ func TestMediaService_MultipleFormats(t *testing.T) {
 			// WebP might fall back to JPEG
 			if format == FormatWebP {
 				assert.Contains(t, []ImageFormat{FormatJPEG, FormatWebP}, result.Format)
+			} else if format == FormatGIF {
+				assert.Equal(t, FormatPNG, result.Format, "GIF is not an output")
 			} else {
 				assert.Equal(t, format, result.Format)
 			}

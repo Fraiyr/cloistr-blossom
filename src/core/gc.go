@@ -29,13 +29,37 @@ type GCReconcileResult struct {
 	// be deleted; in a wet run, those whose DB row was removed (a blob skipped
 	// because a new owner arrived, or whose row delete failed, is not included).
 	// So len(Hashes) == Deleted for wet runs. Note "deleted" means the DB row is
-	// gone; removal of the physical storage object is best-effort, so a listed
-	// hash may still have an orphaned object (the S3 anti-join sweep catches it).
+	// gone; an object that could not be removed at once is tried again hourly.
 	Hashes []string `json:"hashes"`
 	// LockSkipped is true when a non-dry-run reconcile could not acquire the
 	// cross-replica advisory lock because another sweep (worker or operator) was
 	// already running. Nothing was deleted.
 	LockSkipped bool `json:"lock_skipped,omitempty"`
+}
+
+// ObjectCount is a number of stored objects and their size.
+type ObjectCount struct {
+	Count int64 `json:"count"`
+	Bytes int64 `json:"bytes"`
+	// Hashes are up to 100 of the files concerned.
+	Hashes []string `json:"hashes"`
+}
+
+// OrphanReport compares object storage with the database. Nothing is changed.
+type OrphanReport struct {
+	Objects int64 `json:"objects"` // everything stored
+	// Young objects have no record yet and are not counted as orphans: a save
+	// may still be running.
+	Young int64 `json:"young"`
+	// Removals are waiting on the list of removals.
+	Removals ObjectCount `json:"removals"`
+	// Unexplained have neither a record nor a place on that list: a server
+	// stopped in the middle of a save, or a delete from before the list.
+	Unexplained ObjectCount `json:"unexplained"`
+	// Unknown are objects whose name is none of ours.
+	Unknown int64 `json:"unknown"`
+	// Missing are files on record whose object is not there.
+	Missing ObjectCount `json:"missing"`
 }
 
 // GCConfig configures the automated garbage-collection worker.
@@ -70,6 +94,8 @@ type GCService interface {
 	// limit. When dryRun is true it reports what would be deleted without
 	// deleting anything (and without taking the advisory lock).
 	Reconcile(ctx context.Context, dryRun bool, limit int) (*GCReconcileResult, error)
+	// Orphans compares object storage with the database. Read-only.
+	Orphans(ctx context.Context) (*OrphanReport, error)
 	// StartWorker starts the background reconcile worker. It is a no-op when
 	// GCConfig.Enabled is false.
 	StartWorker(ctx context.Context)

@@ -72,3 +72,29 @@ func TestS3DeletePrefix_TakesAllPagesAndNothingElse(t *testing.T) {
 		t.Errorf("left %q, want %q", fake.keys, keep)
 	}
 }
+
+func TestS3List_NamesAreThoseGivenToPut(t *testing.T) {
+	ctx := context.Background()
+	hash := strings.Repeat("c", 64)
+	names := []string{hash, "hls/" + hash + "/720p/segment_000.ts", "tus-1-0-ab"}
+	key := (&S3Storage{}).objectKey
+	fake := &fakeS3{}
+	for _, n := range names {
+		fake.keys = append(fake.keys, key(n))
+	}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	s, err := NewS3Storage(ctx, S3Config{Endpoint: srv.URL, Bucket: "bucket", Region: "us-east-1", AccessKey: "k", SecretKey: "s", PathStyle: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	if err := s.List(ctx, func(o Object) error { got = append(got, o.Name); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	slices.Sort(names)
+	if !slices.Equal(got, names) {
+		t.Errorf("got %q, want %q", got, names)
+	}
+}

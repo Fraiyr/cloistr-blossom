@@ -144,6 +144,14 @@ type MirroredMedium struct {
 	AccessedAt int64
 }
 
+type ObjectRemoval struct {
+	Hash      string
+	Since     int64
+	Token     int64
+	Attempts  int64
+	LastError sql.NullString
+}
+
 type PaymentRequest struct {
 	ID               string
 	Pubkey           string

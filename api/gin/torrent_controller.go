@@ -104,6 +104,9 @@ func generateTorrent(
 				clerrors.NotFound(clerrors.CodeResourceNotFound, "blob not found").Abort(ctx)
 				return
 			}
+			if abortOnLookupFailure(ctx, err) {
+				return
+			}
 			clerrors.InternalError(clerrors.CodeInternalError, fmt.Sprintf("failed to generate torrent: %s", err.Error())).Abort(ctx)
 			return
 		}

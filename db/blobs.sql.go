@@ -252,6 +252,37 @@ func (q *Queries) GetBlobsFromPubkeyLegacy(ctx context.Context, pubkey string) (
 	return items, nil
 }
 
+const getStoredBlob = `-- name: GetStoredBlob :one
+SELECT pubkey, hash, type, size, blob, created, encryption_mode, encrypted_dek, encryption_nonce, original_size, ref_count, expires_at, shown_created, shown_type
+FROM blobs
+WHERE hash = $1
+LIMIT 1
+`
+
+// The whole row, bytes included, whether or not it is served. Only for putting
+// a missing object back.
+func (q *Queries) GetStoredBlob(ctx context.Context, hash string) (Blob, error) {
+	row := q.db.QueryRowContext(ctx, getStoredBlob, hash)
+	var i Blob
+	err := row.Scan(
+		&i.Pubkey,
+		&i.Hash,
+		&i.Type,
+		&i.Size,
+		&i.Blob,
+		&i.Created,
+		&i.EncryptionMode,
+		&i.EncryptedDek,
+		&i.EncryptionNonce,
+		&i.OriginalSize,
+		&i.RefCount,
+		&i.ExpiresAt,
+		&i.ShownCreated,
+		&i.ShownType,
+	)
+	return i, err
+}
+
 const getStoredBlobMeta = `-- name: GetStoredBlobMeta :one
 SELECT b.pubkey, b.hash, b.type, b.size, b.created, b.encryption_mode, b.encrypted_dek,
        b.encryption_nonce, b.original_size, b.ref_count, b.expires_at, b.shown_created, b.shown_type

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -232,6 +233,27 @@ func (s *S3Storage) DeletePrefix(ctx context.Context, prefix string) error {
 		for _, object := range page.Contents {
 			if _, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(s.bucket), Key: object.Key}); err != nil {
 				return fmt.Errorf("delete S3 object: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// List goes through the bucket page by page.
+func (s *S3Storage) List(ctx context.Context, each func(Object) error) error {
+	pages := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{
+		Bucket: aws.String(s.bucket),
+		Prefix: aws.String("blobs/"),
+	})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return fmt.Errorf("list S3 objects: %w", err)
+		}
+		for _, o := range page.Contents {
+			name := objectName(strings.TrimPrefix(aws.ToString(o.Key), "blobs/"))
+			if err := each(Object{Name: name, Size: aws.ToInt64(o.Size), Modified: aws.ToTime(o.LastModified)}); err != nil {
+				return err
 			}
 		}
 	}

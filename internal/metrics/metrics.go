@@ -288,6 +288,35 @@ var (
 		Help:      "Reads of files that are on record but missing from object storage",
 	})
 
+	// ObjectsRestored counts missing objects put back by a new upload.
+	ObjectsRestored = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "objects_restored_total",
+		Help:      "Missing objects put back because the file was uploaded again",
+	})
+
+	// ObjectRemovalsPending is how many deleted files still have bytes in object
+	// storage that must go; ObjectRemovalsOldest is for how long the oldest one
+	// has been waiting, 0 when there is none.
+	ObjectRemovalsPending = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "object_removals_pending",
+		Help:      "Deleted files whose bytes are still to be removed from object storage",
+	})
+	ObjectRemovalsOldest = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "object_removals_oldest_seconds",
+		Help:      "How long the oldest unfinished removal has been waiting",
+	})
+
+	// OrphanObjects is the last comparison of object storage with the database:
+	// removal, unexplained, unknown, or missing (on record without an object).
+	OrphanObjects = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "orphan_objects",
+		Help:      "Objects without a record and records without an object, by kind",
+	}, []string{"kind"})
+
 	// OrphanedBlobs tracks blobs whose reference bookkeeping has drifted.
 	// kind is one of: "zero_ref" (ref_count <= 0) or "ownerless" (no
 	// blob_references row). Updated whenever a reconcile report runs.

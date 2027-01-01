@@ -212,6 +212,88 @@ const maxConcurrentSaves = 2
 // to try again shortly (503 with Retry-After) instead of hanging.
 const saveSlotWait = 5 * time.Second
 
+// saveSlot waits for a turn to write (see maxConcurrentSaves).
+func (r *blobService) saveSlot(ctx context.Context) (release func(), err error) {
+	wait := time.NewTimer(saveSlotWait)
+	defer wait.Stop()
+	select {
+	case r.saveSlots <- struct{}{}:
+		return func() { <-r.saveSlots }, nil
+	case <-wait.C:
+		return nil, fmt.Errorf("too many saves at once: %w", core.ErrBlobUnavailable)
+	case <-ctx.Done():
+		return nil, fmt.Errorf("waiting to save: %w: %w", core.ErrBlobUnavailable, ctx.Err())
+	}
+}
+
+// restoreObject puts a stored file's object back when object storage does not
+// have it, from the same content just uploaded again. Without this the uploader
+// is told "saved" and still cannot read the file. The object comes back byte
+// for byte, so the record stays as it is.
+func (r *blobService) restoreObject(ctx context.Context, sha256 string, content []byte) error {
+	if r.storage == nil {
+		return nil
+	}
+	exists, err := r.storage.Exists(ctx, sha256)
+	if err != nil {
+		return fmt.Errorf("blob %s: object store: %w: %w", sha256, core.ErrBlobUnavailable, err)
+	}
+	if exists {
+		return nil
+	}
+
+	release, err := r.saveSlot(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback() // never committed: the row is only held, not changed
+	q := r.queries.WithTx(tx)
+	held, err := q.LockBlobRow(ctx, sha256)
+	if err != nil {
+		return fmt.Errorf("lock blob: %w", err)
+	}
+	if held == 0 {
+		return nil // removed meanwhile; the caller stores it anew
+	}
+	row, err := q.GetStoredBlob(ctx, sha256)
+	if err != nil {
+		return lookupError(sha256, err)
+	}
+
+	object := row.Blob
+	if len(object) == 0 && row.Size > 0 {
+		// The content must be the very same: it goes under the same key.
+		if sha256Hex(content) != sha256 {
+			return fmt.Errorf("blob %s: uploaded content does not match: %w", sha256, core.ErrBlobUnavailable)
+		}
+		object = content
+		if row.EncryptionMode == "server" {
+			if !r.IsEncryptionEnabled() {
+				return fmt.Errorf("blob %s: %w: %w", sha256, core.ErrBlobUnavailable, encryption.ErrKeyUnavailable)
+			}
+			if object, err = r.encryptor.EncryptAgain(content, row.EncryptedDek.String, row.EncryptionNonce.String); err != nil {
+				return fmt.Errorf("blob %s: %w: %w", sha256, core.ErrBlobUnavailable, err)
+			}
+		}
+	}
+	if int64(len(object)) != row.Size {
+		return fmt.Errorf("blob %s: restored object would have the wrong size: %w", sha256, core.ErrBlobUnavailable)
+	}
+	if err := r.storage.Put(ctx, sha256, bytes.NewReader(object), int64(len(object))); err != nil {
+		return fmt.Errorf("blob %s: restore object: %w: %w", sha256, core.ErrBlobUnavailable, err)
+	}
+	metrics.ObjectsRestored.Inc()
+	r.log.Warn("missing object restored from a new upload", zap.String("hash", sha256))
+	return nil
+}
+
 // storeOwned writes a new file's record, its owner and its bytes as one step.
 // The record and the owner become visible together, at commit, and only after
 // the bytes are in the object store. A failure at any point, the process dying
@@ -221,16 +303,11 @@ const saveSlotWait = 5 * time.Second
 func (r *blobService) storeOwned(ctx context.Context, blob db.InsertBlobParams) error {
 	// The transaction stays open while the bytes are written, so an object
 	// store that hangs must not hold a database connection for good.
-	wait := time.NewTimer(saveSlotWait)
-	defer wait.Stop()
-	select {
-	case r.saveSlots <- struct{}{}:
-		defer func() { <-r.saveSlots }()
-	case <-wait.C:
-		return fmt.Errorf("too many saves at once: %w", core.ErrBlobUnavailable)
-	case <-ctx.Done():
-		return fmt.Errorf("waiting to save: %w: %w", core.ErrBlobUnavailable, ctx.Err())
+	release, err := r.saveSlot(ctx)
+	if err != nil {
+		return err
 	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -276,8 +353,8 @@ func (r *blobService) storeOwned(ctx context.Context, blob db.InsertBlobParams) 
 // discardObject removes the bytes of a save that failed after they may have
 // been written.
 func (r *blobService) discardObject(ctx context.Context, hash string) {
-	if err := removeObject(ctx, r.db, r.queries, r.storage, hash); err != nil {
-		r.log.Warn("bytes of a failed save may remain in object storage, unlisted and not served",
+	if err := removeObject(ctx, r.db, r.queries, r.storage, hash, false); err != nil {
+		r.log.Warn("bytes of a failed save remain in object storage for now, not served",
 			zap.String("hash", hash),
 			zap.Error(err))
 	}
@@ -356,20 +433,6 @@ func (r *blobService) descriptorFromMeta(meta db.GetBlobMetaFromHashRow) *core.B
 	return blob
 }
 
-// objectMissing sorts out a file the object store does not have although its
-// record was just read. If the record is gone as well by now, the file was
-// deleted meanwhile and is not found. If not, our storage is wrong (another
-// bucket, one restored to an earlier day, a lost object), and that must never
-// look like a deleted file: a client would tell its user that it is gone.
-func (r *blobService) objectMissing(ctx context.Context, sha256 string) error {
-	if _, err := r.queries.GetBlobMetaFromHash(ctx, sha256); err != nil {
-		return lookupError(sha256, err)
-	}
-	metrics.ObjectsMissing.Inc()
-	r.log.Error("file is on record but missing from object storage", zap.String("hash", sha256))
-	return fmt.Errorf("blob %s: on record but missing from object storage: %w", sha256, core.ErrBlobUnavailable)
-}
-
 func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blob, error) {
 	dbBlob, err := r.queries.GetBlobFromHash(ctx, sha256)
 	if err != nil {
@@ -385,7 +448,8 @@ func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blo
 	if r.storage != nil && len(dbBlob.Blob) == 0 && dbBlob.Size > 0 {
 		reader, err := r.storage.Get(ctx, sha256)
 		if errors.Is(err, storage.ErrBlobNotFound) {
-			return nil, r.objectMissing(ctx, sha256)
+			_, recordErr := r.GetDescriptor(ctx, sha256)
+			return nil, objectMissing(r.log, sha256, recordErr)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("blob %s: %w: %w", sha256, core.ErrBlobUnavailable, err)
@@ -657,11 +721,14 @@ func (r *blobService) SearchBlobs(ctx context.Context, filter *core.BlobFilter) 
 
 func (r *blobService) DeleteFromHash(ctx context.Context, sha256 string) error {
 	// Delete from database first
-	rows, err := r.queries.DeleteBlobFromHash(ctx, sha256)
+	deleted, err := deleteRecord(ctx, r.db, r.queries, sha256, func(q *db.Queries) (bool, error) {
+		rows, err := q.DeleteBlobFromHash(ctx, sha256)
+		return rows > 0, err
+	})
 	if err != nil {
 		return err
 	}
-	if rows == 0 {
+	if !deleted {
 		// Either the row was already gone, or the database refused because the
 		// file is evidence. Only the first may go on to remove the object.
 		evidence, err := isEvidence(ctx, r.queries, sha256)
@@ -673,11 +740,11 @@ func (r *blobService) DeleteFromHash(ctx context.Context, sha256 string) error {
 		}
 	}
 
-	if err := removeObject(ctx, r.db, r.queries, r.storage, sha256); err != nil {
+	if err := removeObject(ctx, r.db, r.queries, r.storage, sha256, false); err != nil {
 		r.log.Warn("failed to delete blob from storage backend",
 			zap.String("hash", sha256),
 			zap.Error(err))
-		// Don't return error - DB is source of truth
+		// Not an error for the caller: it is on the list and tried again.
 	}
 
 	return nil
@@ -740,7 +807,7 @@ func (r *blobService) SaveWithDedup(
 	// owner removes the blob while we add a reference, or another save stores it
 	// while we do. Either way the other branch is then the right one.
 	for attempt := 0; attempt < 3; attempt++ {
-		existing, added, err := r.referenceExisting(ctx, pubkey, sha256, mimeType, created)
+		existing, added, err := r.referenceExisting(ctx, pubkey, sha256, mimeType, blob, created)
 		if err != nil {
 			return nil, false, err
 		}
@@ -766,7 +833,7 @@ func (r *blobService) SaveWithDedup(
 // referenceExisting makes pubkey an owner of a blob that is already stored,
 // including one an interrupted save left without any owner. It returns nil
 // when the blob is not stored. added is false when pubkey already owned it.
-func (r *blobService) referenceExisting(ctx context.Context, pubkey, sha256, mimeType string, created int64) (existing *core.Blob, added bool, err error) {
+func (r *blobService) referenceExisting(ctx context.Context, pubkey, sha256, mimeType string, content []byte, created int64) (existing *core.Blob, added bool, err error) {
 	meta, err := r.queries.GetStoredBlobMeta(ctx, sha256)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -777,6 +844,11 @@ func (r *blobService) referenceExisting(ctx context.Context, pubkey, sha256, mim
 		return nil, false, lookupError(sha256, err)
 	}
 	existing = r.dbBlobIntoBlobDescriptor(blobFromMeta(db.GetBlobMetaFromHashRow(meta)))
+
+	// Before anybody is told that the file is stored.
+	if err := r.restoreObject(ctx, sha256, content); err != nil {
+		return nil, false, err
+	}
 
 	hasRef, err := r.HasReference(ctx, pubkey, sha256)
 	if err != nil {
@@ -857,7 +929,7 @@ func (r *blobService) DeleteReference(ctx context.Context, pubkey string, sha256
 			})
 		}
 		return q.DeleteBlobReference(ctx, db.DeleteBlobReferenceParams{Pubkey: pubkey, Hash: sha256})
-	}, func() bool { return !pending })
+	}, func() bool { return !pending }, false)
 	if err != nil {
 		return false, err
 	}
@@ -870,7 +942,7 @@ func (r *blobService) DeleteReference(ctx context.Context, pubkey string, sha256
 
 // dropReference removes one owner through remove, and the file with it when
 // that was the last owner. finish reports, after remove, whether the row is
-// really gone; when it is only hidden the file stays.
+// really gone; when it is only hidden the file stays. overdue: see removeObject.
 //
 // One transaction, taking the blob row's lock first (the same order as
 // addReference, so the two serialize and cannot deadlock):
@@ -880,7 +952,7 @@ func (r *blobService) DeleteReference(ctx context.Context, pubkey string, sha256
 //     and leaving a wrong count behind;
 //   - the blob row goes only if no reference row remains, re-checked by
 //     the database (DeleteOwnerlessBlob), never because ref_count hit 0.
-func (r *blobService) dropReference(ctx context.Context, sha256 string, remove func(*db.Queries) (int64, error), finish func() bool) (bool, error) {
+func (r *blobService) dropReference(ctx context.Context, sha256 string, remove func(*db.Queries) (int64, error), finish func() bool, overdue bool) (bool, error) {
 	// Refuse before changing anything when the object store cannot be
 	// reached: removing the last reference would drop the record while the
 	// bytes stay behind with nothing pointing at them. A missing object is
@@ -917,15 +989,20 @@ func (r *blobService) dropReference(ctx context.Context, sha256 string, remove f
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false, fmt.Errorf("remove ownerless blob: %w", err)
 		}
+		if last {
+			if err := noteRemoval(ctx, q, sha256); err != nil {
+				return false, err
+			}
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit: %w", err)
 	}
 
 	if last {
-		if err := removeObject(ctx, r.db, r.queries, r.storage, sha256); err != nil {
+		if err := removeObject(ctx, r.db, r.queries, r.storage, sha256, overdue); err != nil {
 			// The reference and row are gone, so the caller still owes the
-			// credit (nil error). The orphaned bytes are left in storage.
+			// credit (nil error). The bytes are on the list and tried again.
 			r.log.Error("failed to delete blob bytes after last reference removed",
 				zap.String("hash", sha256),
 				zap.Error(err))
@@ -966,7 +1043,7 @@ func (r *blobService) CarryOutHeldDeletions(ctx context.Context) (int, error) {
 	for _, h := range held {
 		_, err := r.dropReference(ctx, h.Hash, func(q *db.Queries) (int64, error) {
 			return q.DeleteHeldReference(ctx, db.DeleteHeldReferenceParams{Pubkey: h.Pubkey, Hash: h.Hash, DeletedAt: cutoff})
-		}, func() bool { return true })
+		}, func() bool { return true }, true)
 		if errors.Is(err, core.ErrReferenceNotFound) {
 			continue // changed since the listing
 		}
@@ -980,7 +1057,7 @@ func (r *blobService) CarryOutHeldDeletions(ctx context.Context) (int, error) {
 	return done, failed
 }
 
-// runHeldDeletions carries out held deletions once an hour. Every replica runs
+// runHeldDeletions carries out held and unfinished deletions once an hour. Every replica runs
 // it; the row lock makes each delete happen once.
 func runHeldDeletions(ctx context.Context, blobs core.BlobStorage) {
 	log := zap.NewNop()
@@ -996,6 +1073,15 @@ func runHeldDeletions(ctx context.Context, blobs core.BlobStorage) {
 		}
 		if n > 0 {
 			log.Info("held deletions carried out", zap.Int("count", n))
+		}
+		if b, ok := blobs.(*blobService); ok {
+			n, err := b.retryObjectRemovals(ctx)
+			if err != nil {
+				log.Warn("unfinished deletes: some failed again, trying next hour", zap.Error(err))
+			}
+			if n > 0 {
+				log.Info("unfinished deletes carried out", zap.Int("count", n))
+			}
 		}
 		select {
 		case <-ctx.Done():

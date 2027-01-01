@@ -170,3 +170,30 @@ func TestBlobLookup_DatabaseDownIsUnavailable(t *testing.T) {
 	_, _, err = blobs.SaveWithDedup(ctx, lfOwner, lfHash, "", 5, "text/plain", []byte("hello"), 2, core.EncryptionModeNone)
 	requireUnavailable(t, err, "upload's already-stored check with the database down")
 }
+
+// The same for what reads the object itself: IPFS pins, torrents, transcoding.
+func TestOpenRawObject_OnlyAMissingRecordIsNotFound(t *testing.T) {
+	store, blobs, closeDB := lookupFailureEnv(t)
+	ctx := context.Background()
+	open := func(hash string) error {
+		r, err := openRawObject(ctx, blobs, store, zap.NewNop(), hash)
+		if err == nil {
+			r.Close()
+		}
+		return err
+	}
+	require.NoError(t, open(lfHash))
+	require.ErrorIs(t, open(lfMissing), core.ErrBlobNotFound)
+
+	store.missing = true
+	before := testutil.ToFloat64(metrics.ObjectsMissing)
+	requireUnavailable(t, open(lfHash), "object missing")
+	require.Equal(t, before+1, testutil.ToFloat64(metrics.ObjectsMissing))
+	store.missing, store.down = false, true
+	requireUnavailable(t, open(lfHash), "object store down")
+	torrents := NewTorrentService(blobs, store, nil, zap.NewNop())
+	_, _, err := torrents.GenerateTorrent(ctx, lfHash, nil)
+	requireUnavailable(t, err, "torrent with the object store down")
+	closeDB()
+	requireUnavailable(t, open(lfHash), "database down")
+}

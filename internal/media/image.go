@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"image"
-	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"io"
 
 	"github.com/disintegration/imaging"
-	"golang.org/x/image/webp"
 )
 
 // ImageFormat represents an output image format.
@@ -66,6 +64,9 @@ type ProcessOptions struct {
 	Format  ImageFormat // Output format
 	Quality int         // Output quality (1-100, 0 = default)
 	Crop    bool        // Center crop to exact dimensions
+	// SlotHeld: the caller took the decode slot with Reserve before fetching
+	// the file.
+	SlotHeld bool
 }
 
 // ProcessResult contains the result of image processing.
@@ -93,13 +94,27 @@ func (p *ImageProcessor) Process(data io.Reader, opts ProcessOptions) (*ProcessR
 	if err != nil {
 		return nil, fmt.Errorf("read image: %w", err)
 	}
-	_, format, err := image.DecodeConfig(bytes.NewReader(src))
-	if err != nil {
-		return nil, fmt.Errorf("decode image: %w", err)
+	if len(src) > MaxProcessBytes {
+		return nil, fmt.Errorf("%w: %d bytes", ErrImageTooLarge, len(src))
 	}
+	_, format, err := checkDecodable(src)
+	if err != nil {
+		return nil, err
+	}
+	// The slot covers decoding, resizing and encoding: each costs memory in
+	// proportion to the picture. A caller that fetched the file after
+	// Reserve already holds it.
+	if opts.SlotHeld {
+		return p.process(src, format, opts)
+	}
+	return withDecodeSlot(func() (*ProcessResult, error) { return p.process(src, format, opts) })
+}
+
+// process is Process after the header checks, inside the decode slot.
+func (p *ImageProcessor) process(src []byte, format string, opts ProcessOptions) (*ProcessResult, error) {
 	// Re-encoding drops EXIF, so apply its orientation to the pixels first or
 	// a portrait phone photo comes back sideways.
-	img, err := imaging.Decode(bytes.NewReader(src), imaging.AutoOrientation(true))
+	img, err := decodeAs(format, src)
 	if err != nil {
 		return nil, fmt.Errorf("decode image: %w", err)
 	}
@@ -133,7 +148,21 @@ func (p *ImageProcessor) Process(data io.Reader, opts ProcessOptions) (*ProcessR
 		}
 
 		if opts.Crop {
-			img = imaging.Fill(img, targetWidth, targetHeight, imaging.Center, imaging.Lanczos)
+			// Cut the source to the target's shape first, then resize. Fill
+			// scales the short side up before cropping, so a 40,000 x 1 strip
+			// became a 6,000,000 x 150 picture in memory.
+			if int64(targetWidth)*int64(targetHeight) > MaxDecodePixels {
+				return nil, fmt.Errorf("%w: %dx%d requested", ErrImageTooLarge, targetWidth, targetHeight)
+			}
+			cropW, cropH := origWidth, origHeight
+			if int64(origWidth)*int64(targetHeight) > int64(origHeight)*int64(targetWidth) {
+				cropW = int(int64(origHeight) * int64(targetWidth) / int64(targetHeight))
+			} else {
+				cropH = int(int64(origWidth) * int64(targetHeight) / int64(targetWidth))
+			}
+			cropW, cropH = max(cropW, 1), max(cropH, 1)
+			img = imaging.CropAnchor(img, cropW, cropH, imaging.Center)
+			img = imaging.Resize(img, targetWidth, targetHeight, imaging.Lanczos)
 		} else {
 			img = imaging.Fit(img, targetWidth, targetHeight, imaging.Lanczos)
 		}
@@ -153,7 +182,10 @@ func (p *ImageProcessor) Process(data io.Reader, opts ProcessOptions) (*ProcessR
 		encoder := png.Encoder{CompressionLevel: png.DefaultCompression}
 		err = encoder.Encode(&buf, img)
 	case FormatGIF:
-		err = gif.Encode(&buf, img, nil)
+		// Not an output: encoding a GIF quantizes every pixel and took 12 s
+		// at the pixel limit. PNG keeps what a still GIF shows.
+		err = (&png.Encoder{CompressionLevel: png.DefaultCompression}).Encode(&buf, img)
+		outputFormat = FormatPNG
 	case FormatWebP:
 		// WebP encoding not directly supported by standard library
 		// Fall back to JPEG for now
@@ -213,9 +245,16 @@ func (p *ImageProcessor) GetDimensions(data io.Reader) (width, height int, err e
 	return config.Width, config.Height, nil
 }
 
-// DecodeWebP decodes a WebP image.
+// DecodeWebP decodes a WebP image, under the same limits as Process.
 func DecodeWebP(data io.Reader) (image.Image, error) {
-	return webp.Decode(data)
+	src, err := io.ReadAll(data)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := checkDecodable(src); err != nil {
+		return nil, err
+	}
+	return withDecodeSlot(func() (image.Image, error) { return decodeAs("webp", src) })
 }
 
 // FormatToContentType converts an ImageFormat to its MIME content type.

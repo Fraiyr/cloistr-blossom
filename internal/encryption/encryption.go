@@ -180,6 +180,33 @@ func (e *Encryptor) Encrypt(plaintext []byte) (*EncryptedBlob, error) {
 	}, nil
 }
 
+// EncryptAgain rebuilds the ciphertext of a blob from its plaintext and the key
+// and nonce it was stored with: the result is byte for byte the original one.
+// The caller must have checked that plaintext is the very same content. Any
+// other content under the same key and nonce would break the encryption.
+func (e *Encryptor) EncryptAgain(plaintext []byte, encryptedDEK, nonce string) ([]byte, error) {
+	dek, _, err := e.UnwrapDEK(encryptedDEK)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(dek)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create data cipher: %w", err)
+	}
+	dataGCM, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create data GCM: %w", err)
+	}
+	dataNonce, err := base64.StdEncoding.DecodeString(nonce)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode nonce: %w", err)
+	}
+	if len(dataNonce) != dataGCM.NonceSize() {
+		return nil, ErrDecryptionFailed
+	}
+	return dataGCM.Seal(nil, dataNonce, plaintext, nil), nil
+}
+
 // Decrypt decrypts an encrypted blob using its metadata.
 func (e *Encryptor) Decrypt(encrypted *EncryptedBlob) ([]byte, error) {
 	if encrypted.EncryptionMode == ModeNone {

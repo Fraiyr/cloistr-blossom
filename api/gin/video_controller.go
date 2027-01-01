@@ -71,6 +71,9 @@ func startTranscode(
 				})
 				return
 			}
+			if abortOnLookupFailure(ctx, err) {
+				return
+			}
 			clerrors.InternalError(clerrors.CodeInternalError, fmt.Sprintf("failed to start transcoding: %s", err.Error())).Abort(ctx)
 			return
 		}

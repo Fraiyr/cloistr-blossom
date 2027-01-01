@@ -91,7 +91,7 @@ func main() {
 	metrics.Init()
 
 	// Start background metrics updater
-	go updateMetricsPeriodically(ctx, services)
+	go updateMetricsPeriodically(ctx, services, queries)
 
 	// Remove abandoned resumable uploads. Every replica runs it; they share
 	// the store and skip what another already removed.
@@ -118,9 +118,9 @@ func main() {
 }
 
 // updateMetricsPeriodically updates Prometheus gauges with current stats
-func updateMetricsPeriodically(ctx context.Context, services core.Services) {
+func updateMetricsPeriodically(ctx context.Context, services core.Services, queries *db.Queries) {
 	// Update immediately on startup
-	updateMetrics(ctx, services)
+	updateMetrics(ctx, services, queries)
 
 	ticker := time.NewTicker(60 * time.Second)
 	defer ticker.Stop()
@@ -130,14 +130,15 @@ func updateMetricsPeriodically(ctx context.Context, services core.Services) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			updateMetrics(ctx, services)
+			updateMetrics(ctx, services, queries)
 		}
 	}
 }
 
-func updateMetrics(ctx context.Context, services core.Services) {
+func updateMetrics(ctx context.Context, services core.Services, queries *db.Queries) {
 	// A failure shows as an old refresh time, which has its own alert.
 	_ = services.Moderation().RefreshReportMetrics(ctx)
+	_ = service.RefreshObjectRemovalMetrics(ctx, queries)
 
 	stats, err := services.Stats().Get(ctx)
 	if err != nil {

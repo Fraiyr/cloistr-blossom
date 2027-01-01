@@ -443,7 +443,7 @@ func TestImageProcessor_ConvertFormat(t *testing.T) {
 		{
 			name:       "to_gif",
 			format:     FormatGIF,
-			wantFormat: FormatGIF,
+			wantFormat: FormatPNG, // GIF is not an output; a still GIF shows the same as PNG
 		},
 		{
 			name:       "to_webp",

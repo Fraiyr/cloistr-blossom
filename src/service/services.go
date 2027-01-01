@@ -537,6 +537,8 @@ func (s *services) Init(ctx context.Context) error {
 	s.expiration.StartCleanupWorker(ctx)
 	// Finish deletes that waited for a report.
 	go runHeldDeletions(ctx, s.blobs)
+	// Compare object storage with the database once a day. Reports only.
+	go runOrphanReport(ctx, s.gc)
 	// Start the GC reconcile worker. No-op when gc.enabled is false.
 	s.gc.StartWorker(ctx)
 	// Start the media mirror eviction worker. No-op when the mirror is

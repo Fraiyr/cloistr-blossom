@@ -50,6 +50,18 @@ type PrefixDeleter interface {
 	DeletePrefix(ctx context.Context, prefix string) error
 }
 
+// Object is one stored object, named the way Put was called.
+type Object struct {
+	Name     string
+	Size     int64
+	Modified time.Time
+}
+
+// Lister is an optional interface for going through everything stored.
+type Lister interface {
+	List(ctx context.Context, each func(Object) error) error
+}
+
 // PresignedURLProvider is an optional interface that storage backends can implement
 // to support direct access via presigned URLs (for CDN integration).
 type PresignedURLProvider interface {

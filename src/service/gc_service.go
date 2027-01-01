@@ -168,23 +168,29 @@ func (s *gcService) deleteOwnerless(ctx context.Context, limit int) (*core.GCRec
 		// delete time. If a new owner re-uploaded matching content between the
 		// list snapshot and now, DeleteOwnerlessBlob deletes nothing and returns
 		// sql.ErrNoRows — we skip it rather than destroy a live blob.
-		if _, err := s.queries.DeleteOwnerlessBlob(ctx, r.Hash); err != nil {
+		deleted, err := deleteRecord(ctx, s.rawDB, s.queries, r.Hash, func(q *db.Queries) (bool, error) {
+			_, err := q.DeleteOwnerlessBlob(ctx, r.Hash)
 			if errors.Is(err, sql.ErrNoRows) {
-				s.log.Debug("gc: blob gained an owner before delete, skipping",
-					zap.String("hash", r.Hash))
-				continue
+				return false, nil
 			}
+			return err == nil, err
+		})
+		if err == nil && !deleted {
+			s.log.Debug("gc: blob gained an owner before delete, skipping",
+				zap.String("hash", r.Hash))
+			continue
+		}
+		if err != nil {
 			s.log.Warn("gc: failed to delete ownerless blob record",
 				zap.String("hash", r.Hash),
 				zap.Error(err))
 			continue
 		}
 
-		// DB row is gone; remove the physical object. A storage failure is logged
-		// but not retried here (the row is already deleted); an orphaned storage
-		// object is what the future S3-anti-join sweep is meant to catch.
+		// The record is gone; remove the object. What fails is on the list of
+		// removals and tried again.
 		if s.storage != nil {
-			if err := removeObject(ctx, s.rawDB, s.queries, s.storage, r.Hash); err != nil {
+			if err := removeObject(ctx, s.rawDB, s.queries, s.storage, r.Hash, false); err != nil {
 				s.log.Warn("gc: failed to delete ownerless blob from storage",
 					zap.String("hash", r.Hash),
 					zap.Error(err))
