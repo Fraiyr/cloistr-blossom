@@ -408,6 +408,20 @@ type RateLimitConfig struct {
 }
 
 // RateLimitingConfig defines rate limiting settings.
+// UploadsConfig: who is exempt from the number of unfinished uploads one
+// key or one address may have at a time (three). Services that upload for
+// many people at once: Mail stores every attachment under its own key, and
+// Stash hands on everybody's uploads from its own address. People are never
+// listed. The 30 s limit without progress holds for everybody.
+type UploadsConfig struct {
+	// UnlimitedKeys are service public keys (hex) exempt from the per-key
+	// number.
+	UnlimitedKeys []string `yaml:"unlimited_keys"`
+	// UnlimitedNetworks are inside service addresses (CIDR) exempt from the
+	// per-address number.
+	UnlimitedNetworks []string `yaml:"unlimited_networks"`
+}
+
 type RateLimitingConfig struct {
 	Enabled bool `yaml:"enabled"` // Enable rate limiting
 
@@ -470,6 +484,7 @@ type Config struct {
 	Encryption    EncryptionConfig    `yaml:"encryption"`
 	CDN           CDNConfig           `yaml:"cdn"`
 	RateLimiting  RateLimitingConfig  `yaml:"rate_limiting"`
+	Uploads       UploadsConfig       `yaml:"uploads"`
 	IPFS          IPFSConfig          `yaml:"ipfs"`
 	Transcoding   TranscodingConfig   `yaml:"transcoding"`
 	ChunkedUpload ChunkedUploadConfig `yaml:"chunked_upload"`

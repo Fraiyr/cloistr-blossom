@@ -128,3 +128,35 @@ func TestAtMostThreeUploadsPerKeyAndPerAddress(t *testing.T) {
 	_, err = startBody(uploadCtx("other", "10.6.0.1", bytes.NewReader(nil), 0))
 	require.ErrorIs(t, err, errTooManyUploads, "a fourth upload from one address")
 }
+
+// Mail stores every attachment under one service key, Stash hands on
+// everybody's uploads from one address: listed services are not counted.
+func TestListedServicesAreNotCounted(t *testing.T) {
+	require.NoError(t, setUploadExemptions([]string{"MAILKEY"}, []string{"10.5.0.0/24"}))
+	t.Cleanup(func() { _ = setUploadExemptions(nil, nil) })
+	var held []func()
+	defer func() {
+		for _, r := range held {
+			r()
+		}
+	}()
+	for i := 0; i < 10; i++ {
+		r, err := startBody(uploadCtx("mailkey", fmt.Sprintf("10.4.0.%d", i+1), bytes.NewReader(nil), 0))
+		require.NoError(t, err, "upload %d by the listed service key", i+1)
+		held = append(held, r)
+	}
+	for i := 0; i < 10; i++ {
+		r, err := startBody(uploadCtx(fmt.Sprintf("person%d", i), "10.5.0.7", bytes.NewReader(nil), 0))
+		require.NoError(t, err, "upload %d from the listed service address", i+1)
+		held = append(held, r)
+	}
+	// A person is still counted, wherever the upload comes from.
+	for i := 0; i < maxOpenUploads; i++ {
+		r, err := startBody(uploadCtx("person-x", "10.5.0.7", bytes.NewReader(nil), 0))
+		require.NoError(t, err)
+		held = append(held, r)
+	}
+	_, err := startBody(uploadCtx("person-x", "10.5.0.7", bytes.NewReader(nil), 0))
+	require.ErrorIs(t, err, errTooManyUploads)
+	require.Error(t, setUploadExemptions(nil, []string{"not-a-network"}))
+}

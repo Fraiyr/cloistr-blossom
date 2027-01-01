@@ -2,8 +2,11 @@ package gin
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,7 +24,45 @@ var (
 	openMu      sync.Mutex
 	openPerKey  = map[string]int{}
 	openPerAddr = map[string]int{}
+
+	// Services exempt from the number (config uploads.*); set at start.
+	unlimitedKeys     = map[string]bool{}
+	unlimitedNetworks []netip.Prefix
 )
+
+// setUploadExemptions reads the services exempt from the number of
+// unfinished uploads. A network that does not parse stops the start.
+func setUploadExemptions(keys, networks []string) error {
+	k := map[string]bool{}
+	for _, key := range keys {
+		k[strings.ToLower(strings.TrimSpace(key))] = true
+	}
+	var n []netip.Prefix
+	for _, s := range networks {
+		p, err := netip.ParsePrefix(strings.TrimSpace(s))
+		if err != nil {
+			return fmt.Errorf("uploads.unlimited_networks: %q: %w", s, err)
+		}
+		n = append(n, p.Masked())
+	}
+	openMu.Lock()
+	unlimitedKeys, unlimitedNetworks = k, n
+	openMu.Unlock()
+	return nil
+}
+
+func addrUnlimited(addr string) bool {
+	a, err := netip.ParseAddr(addr)
+	if err != nil {
+		return false
+	}
+	for _, p := range unlimitedNetworks {
+		if p.Contains(a.Unmap()) {
+			return true
+		}
+	}
+	return false
+}
 
 // errTooManyUploads: the key or the address already has maxOpenUploads
 // uploads in progress.
@@ -34,12 +75,17 @@ var errTooManyUploads = errors.New("too many uploads in progress from this key o
 func startBody(ctx *gin.Context) (release func(), err error) {
 	key, addr := ctx.GetString("pk"), ctx.ClientIP()
 	openMu.Lock()
-	if openPerKey[key] >= maxOpenUploads || openPerAddr[addr] >= maxOpenUploads {
+	countKey, countAddr := !unlimitedKeys[strings.ToLower(key)], !addrUnlimited(addr)
+	if (countKey && openPerKey[key] >= maxOpenUploads) || (countAddr && openPerAddr[addr] >= maxOpenUploads) {
 		openMu.Unlock()
 		return nil, errTooManyUploads
 	}
-	openPerKey[key]++
-	openPerAddr[addr]++
+	if countKey {
+		openPerKey[key]++
+	}
+	if countAddr {
+		openPerAddr[addr]++
+	}
 	openMu.Unlock()
 	body := &budgetBody{
 		ReadCloser: ctx.Request.Body,
@@ -52,11 +98,15 @@ func startBody(ctx *gin.Context) (release func(), err error) {
 		once.Do(func() {
 			body.giveBack()
 			openMu.Lock()
-			if openPerKey[key]--; openPerKey[key] <= 0 {
-				delete(openPerKey, key)
+			if countKey {
+				if openPerKey[key]--; openPerKey[key] <= 0 {
+					delete(openPerKey, key)
+				}
 			}
-			if openPerAddr[addr]--; openPerAddr[addr] <= 0 {
-				delete(openPerAddr, addr)
+			if countAddr {
+				if openPerAddr[addr]--; openPerAddr[addr] <= 0 {
+					delete(openPerAddr, addr)
+				}
 			}
 			openMu.Unlock()
 		})
