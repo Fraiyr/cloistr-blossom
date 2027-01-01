@@ -189,7 +189,7 @@ func TestMirror_ZeroMaxUploadBoundsTheRead(t *testing.T) {
 	src, err := url.Parse(srv.URL + "/endless")
 	require.NoError(t, err)
 
-	body, err := fetchSource(context.Background(), *src, 0)
+	body, _, err := fetchSource(context.Background(), *src, 0)
 
 	require.NoError(t, err, "the read must stop at the cap, not run into the timeout")
 	assert.LessOrEqual(t, len(body), 1)

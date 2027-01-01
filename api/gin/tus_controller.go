@@ -11,6 +11,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/membudget"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -553,12 +554,7 @@ var errTusChunkTooLarge = errors.New("chunk exceeds Upload-Length")
 // whole rather than truncated.
 func (h *TusHandler) appendBody(ctx *gin.Context, info *core.TusUpload, offset int64) (int64, error) {
 	remaining := info.Size - offset
-	chunk := remaining + 1
-	if n := ctx.Request.ContentLength; n >= 0 && n < chunk {
-		chunk = n
-	}
-	_ = chunk
-	release, err := startBody(ctx)
+	release, err := startBody(ctx, remaining+1)
 	if err != nil {
 		return offset, err
 	}
@@ -579,12 +575,7 @@ func (h *TusHandler) appendBody(ctx *gin.Context, info *core.TusUpload, offset i
 // match.
 func (h *TusHandler) matchStoredTail(ctx *gin.Context, info *core.TusUpload, offset int64) (int64, error) {
 	remaining := info.Size - offset
-	chunk := remaining + 1
-	if n := ctx.Request.ContentLength; n >= 0 && n < chunk {
-		chunk = n
-	}
-	_ = chunk
-	release, err := startBody(ctx)
+	release, err := startBody(ctx, remaining+1)
 	if err != nil {
 		return offset, err
 	}
@@ -614,6 +605,8 @@ func chunkErrorStatus(err error) int {
 		return http.StatusServiceUnavailable
 	case errors.Is(err, errTooManyUploads):
 		return http.StatusTooManyRequests
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return http.StatusRequestTimeout
 	default:
 		return http.StatusInternalServerError
 	}

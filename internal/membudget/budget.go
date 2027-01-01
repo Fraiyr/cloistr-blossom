@@ -39,29 +39,8 @@ var wholeFiles = newByteBudget(wholeFileBudget)
 // bounded too.
 var smallFiles = newByteBudget(512 << 20)
 
-// Request bodies read whole have budgets of their own, one for small and one
-// for large uploads, so that neither downloads nor small pictures wait
-// behind them. Room is taken in steps as bytes arrive (UploadStep), never
-// from the announced length.
-var (
-	uploadsSmall = newByteBudget(256 << 20)
-	uploadsLarge = newByteBudget(768 << 20)
-)
-
-// UploadStep is how much room an upload takes at a time, as bytes arrive.
-const UploadStep = 1 << 20
-
-// ReserveUploadStep takes one step of room (counted at twice the step) in
-// the small or the large uploads' budget.
-func ReserveUploadStep(small bool) (release func(), ok bool) {
-	if small {
-		return uploadsSmall.reserve(2*UploadStep, Wait)
-	}
-	return uploadsLarge.reserve(2*UploadStep, Wait)
-}
-
 // ReserveFile makes room for reading a whole file of the given size, counted
-// at twice its size; small files pass beside the budget. ok is false when no
+// at twice its size. ok is false when no
 // room came free within Wait: the caller answers 503 with Retry-After.
 // Small files have a budget of their own, beside the large files' one.
 func ReserveFile(size int64) (release func(), ok bool) {

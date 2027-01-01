@@ -42,22 +42,47 @@ func TestSmallFilesPassBeside(t *testing.T) {
 // Uploads have a budget of their own: a full upload budget leaves large
 // downloads untouched.
 func TestUploadsDoNotTakeDownloadRoom(t *testing.T) {
-	var held []func()
-	for {
-		r, ok := uploadsLarge.reserve(2*UploadStep, 0)
-		if !ok {
+	for i := 0; i < 200; i++ {
+		u := StartUpload(4 << 20)
+		defer u.Release()
+		if !u.grow(4<<20, 0) {
 			break
 		}
-		held = append(held, r)
 	}
-	defer func() {
-		for _, r := range held {
-			r()
-		}
-	}()
 	d, ok := ReserveFile(100 << 20)
 	if !ok {
 		t.Fatal("a download waited behind an upload")
 	}
 	d()
+}
+
+// Ten 100 MB uploads at once need far more room than there is. Each must get
+// through in its turn; they must not all stop halfway and fail together.
+func TestManyLargeUploadsAtOnceAllFinish(t *testing.T) {
+	b := newStepBudget(768 << 20)
+	const size = 100 << 20
+	stoppedAt := make(chan int64, 10)
+	for i := 0; i < 10; i++ {
+		go func() {
+			u := b.start(size)
+			at := int64(0)
+			for got := int64(UploadStep); got <= size; got += UploadStep {
+				if !u.grow(got, 5*time.Second) {
+					at = got
+					break
+				}
+				time.Sleep(50 * time.Microsecond) // let the others in between
+			}
+			u.Release()
+			stoppedAt <- at
+		}()
+	}
+	for i := 0; i < 10; i++ {
+		if at := <-stoppedAt; at != 0 {
+			t.Errorf("an upload found no room at %d MB", at>>20)
+		}
+	}
+	if b.used != 0 {
+		t.Errorf("%d bytes still held after all uploads ended", b.used)
+	}
 }

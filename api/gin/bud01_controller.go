@@ -252,10 +252,24 @@ func getBlob(
 				if strings.Contains(ctx.Request.Header.Get("Range"), ",") {
 					ctx.Request.Header.Del("Range")
 				}
+				content := &failedReads{ReadSeeker: st.Content}
 				counted := &countingResponse{ResponseWriter: ctx.Writer}
-				http.ServeContent(counted, ctx.Request, "", time.Unix(st.Blob.Uploaded, 0), st.Content)
-				metrics.DownloadsTotal.WithLabelValues("success").Inc()
+				http.ServeContent(counted, ctx.Request, "", time.Unix(st.Blob.Uploaded, 0), content)
 				metrics.DownloadBytes.Add(float64(counted.n)) // what was sent: a range, or nothing for a 304
+				if content.err != nil && ctx.Request.Context().Err() == nil {
+					metrics.DownloadsTotal.WithLabelValues("error").Inc()
+					if counted.n == 0 {
+						// The store has the file but would not give it. Nothing has
+						// been sent (gin sends the status with the first byte of
+						// the body): say so, not 200 without a body.
+						for _, h := range []string{"Accept-Ranges", "Content-Disposition", "Content-Length", "Content-Range", "Content-Type", "ETag", "Last-Modified"} {
+							ctx.Writer.Header().Del(h)
+						}
+						abortLookupUnavailable(ctx)
+					}
+					return
+				}
+				metrics.DownloadsTotal.WithLabelValues("success").Inc()
 				return
 			}
 		}
@@ -444,6 +458,20 @@ func abortDownloadsBusy(ctx *gin.Context) {
 // slotFetchTimeout bounds reading the stored file while the decode slot is
 // held, so a hanging object store cannot block every thumbnail.
 const slotFetchTimeout = 10 * time.Second
+
+// failedReads remembers the error of a failed read.
+type failedReads struct {
+	io.ReadSeeker
+	err error
+}
+
+func (f *failedReads) Read(p []byte) (int, error) {
+	n, err := f.ReadSeeker.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		f.err = err
+	}
+	return n, err
+}
 
 // countingResponse counts the body bytes written, for the download figure.
 type countingResponse struct {

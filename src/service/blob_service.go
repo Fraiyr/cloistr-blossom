@@ -493,7 +493,25 @@ func (r *blobService) OpenStream(ctx context.Context, sha256 string) (*core.Blob
 	if err != nil || size != desc.Size {
 		return nil, core.ErrNotStreamable
 	}
-	return &core.BlobStream{Blob: desc, Content: storage.NewRangeReadSeeker(ctx, rg, sha256, size)}, nil
+	content := &loggedContent{ReadSeekCloser: storage.NewRangeReadSeeker(ctx, rg, sha256, size), ctx: ctx, log: r.log, hash: sha256}
+	return &core.BlobStream{Blob: desc, Content: content}, nil
+}
+
+// loggedContent logs a read the object store failed; a reader who went away
+// is not one.
+type loggedContent struct {
+	io.ReadSeekCloser
+	ctx  context.Context
+	log  *zap.Logger
+	hash string
+}
+
+func (c *loggedContent) Read(p []byte) (int, error) {
+	n, err := c.ReadSeekCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && c.ctx.Err() == nil {
+		c.log.Error("reading a file from object storage failed during a download", zap.String("hash", c.hash), zap.Error(err))
+	}
+	return n, err
 }
 
 func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blob, error) {
@@ -521,6 +539,12 @@ func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blo
 		data, err := io.ReadAll(reader)
 		if err != nil {
 			return nil, fmt.Errorf("blob %s: read content: %w: %w", sha256, core.ErrBlobUnavailable, err)
+		}
+		if int64(len(data)) != dbBlob.Size {
+			// Cut short or not this file: never sent as if it were whole.
+			r.log.Error("object size does not match the record", zap.String("hash", sha256),
+				zap.Int64("recorded", dbBlob.Size), zap.Int("stored", len(data)))
+			return nil, fmt.Errorf("blob %s: object size does not match the record: %w", sha256, core.ErrBlobUnavailable)
 		}
 		blob.Blob = data
 	}

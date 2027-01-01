@@ -22,6 +22,10 @@ type noStoreWriter struct {
 	gin.ResponseWriter
 }
 
+// Unwrap lets http.ResponseController reach the connection, for the time
+// limit on a request body that stops moving (body_budget.go).
+func (w *noStoreWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w *noStoreWriter) WriteHeader(code int) {
 	if code >= http.StatusBadRequest {
 		w.Header().Set("Cache-Control", "no-store")

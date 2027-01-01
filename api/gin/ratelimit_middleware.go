@@ -376,6 +376,9 @@ type refusableWriter struct {
 	closed bool
 }
 
+// Unwrap: see noStoreWriter.Unwrap.
+func (w *refusableWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w *refusableWriter) WriteHeader(code int) {
 	if !w.closed {
 		w.ResponseWriter.WriteHeader(code)

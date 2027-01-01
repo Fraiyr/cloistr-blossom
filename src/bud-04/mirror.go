@@ -53,13 +53,18 @@ func MirrorBlob(
 		return nil, fmt.Errorf("quota check: %w", err)
 	}
 
+	// Room for the file is held until it is stored. It is given back by this
+	// function and never by the end of ctx: gin's own context never ends.
+	release := func() {}
+	defer func() { release() }()
+
 	var blobBytes []byte
 	if desc, err := services.Blob().GetDescriptor(ctx, authHash); err == nil {
-		release, ok := membudget.ReserveFile(desc.Size)
+		r, ok := membudget.ReserveFile(desc.Size)
 		if !ok {
 			return nil, fmt.Errorf("look up blob: %w: %w", core.ErrBlobUnavailable, membudget.ErrBusy)
 		}
-		defer release()
+		release = r
 	}
 	blob, err := services.Blob().GetFromHash(ctx, authHash)
 	if err != nil && !errors.Is(err, core.ErrBlobNotFound) {
@@ -74,11 +79,14 @@ func MirrorBlob(
 		// Already stored: reference it for this user without refetching.
 		blobBytes = blob.Blob
 	} else {
-		fetched, err := fetchSource(ctx, blobUrl, services.Settings().GetMaxUploadSizeBytes())
+		// Nothing was read for the first reservation; holding it while waiting
+		// for the next could leave two mirrors waiting for each other.
+		release()
+		fetched, r, err := fetchSource(ctx, blobUrl, services.Settings().GetMaxUploadSizeBytes())
 		if err != nil {
 			return nil, err
 		}
-		blobBytes = fetched
+		blobBytes, release = fetched, r
 	}
 
 	return bud02.UploadBlob(ctx, services, cdnBaseUrl, authHash, pubkey, blobBytes, encryptionMode, "")
@@ -87,42 +95,42 @@ func MirrorBlob(
 // fetchSource GETs blobUrl through safefetch and reads at most maxBytes+1
 // bytes, so an oversized source fails the upload size check without being
 // buffered whole. A max of 0 admits no non-empty upload, so it reads one
-// byte, never an unbounded body.
-func fetchSource(ctx context.Context, blobUrl url.URL, maxBytes int) ([]byte, error) {
+// byte, never an unbounded body. On success the caller gives the file's room
+// in the memory budget back with release, once it is done with the bytes.
+func fetchSource(ctx context.Context, blobUrl url.URL, maxBytes int) (body []byte, release func(), err error) {
 	if blobUrl.Scheme != "http" && blobUrl.Scheme != "https" {
-		return nil, ErrSourceFetch
+		return nil, nil, ErrSourceFetch
 	}
 	client, err := safefetch.NewClient(fetchPolicy)
 	if err != nil {
-		return nil, fmt.Errorf("mirror fetch client: %w", err)
+		return nil, nil, fmt.Errorf("mirror fetch client: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, blobUrl.String(), http.NoBody)
 	if err != nil {
-		return nil, ErrSourceFetch
+		return nil, nil, ErrSourceFetch
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return nil, ErrSourceFetch
+		return nil, nil, ErrSourceFetch
 	}
 	defer res.Body.Close()
 	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
-		return nil, ErrSourceFetch
+		return nil, nil, ErrSourceFetch
 	}
 
-	// Room for the fetched file, from its declared length or the limit. It
-	// is held until the request ends: the bytes go on to be stored.
+	// Room for the fetched file, from its declared length or the limit.
 	need := int64(max(maxBytes, 0))
 	if res.ContentLength >= 0 && res.ContentLength < need {
 		need = res.ContentLength
 	}
 	release, ok := membudget.ReserveFile(need)
 	if !ok {
-		return nil, fmt.Errorf("fetch from source: %w", membudget.ErrBusy)
+		return nil, nil, fmt.Errorf("fetch from source: %w", membudget.ErrBusy)
 	}
-	context.AfterFunc(ctx, release)
-	body, err := io.ReadAll(io.LimitReader(res.Body, int64(max(maxBytes, 0))+1))
+	body, err = io.ReadAll(io.LimitReader(res.Body, int64(max(maxBytes, 0))+1))
 	if err != nil {
-		return nil, ErrSourceFetch
+		release()
+		return nil, nil, ErrSourceFetch
 	}
-	return body, nil
+	return body, release, nil
 }
