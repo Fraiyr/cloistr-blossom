@@ -1,11 +1,13 @@
 package gin
 
 import (
+	"errors"
 	"fmt"
 	clerrors "git.aegis-hq.xyz/coldforge/cloistr-common/errors"
 	"io"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	goNostr "github.com/nbd-wtf/go-nostr"
@@ -24,14 +26,24 @@ var validReasons = map[string]bool{
 
 var sha256Regex = regexp.MustCompile(`^[a-fA-F0-9]{64}$`)
 
-// ReportRequest represents a content report submission.
+// ReportRequest represents a content report submission. It comes unsigned,
+// as JSON or from the plain report form. A reporter_pubkey it names is
+// ignored: nothing proves it, and a signed report goes to PUT /report.
 type ReportRequest struct {
-	BlobHash       string `json:"blob_hash" binding:"required"`
-	BlobURL        string `json:"blob_url"`
-	Reason         string `json:"reason" binding:"required"`
-	Details        string `json:"details"`
-	ReporterPubkey string `json:"reporter_pubkey"`
+	BlobHash       string `json:"blob_hash" form:"blob_hash"`
+	BlobURL        string `json:"blob_url" form:"blob_url"`
+	Reason         string `json:"reason" form:"reason"`
+	Details        string `json:"details" form:"details"`
+	Contact        string `json:"contact" form:"contact"`
+	ReporterPubkey string `json:"reporter_pubkey" form:"-"`
 }
+
+// maxReportBody bounds an unsigned report before it is read.
+const maxReportBody = 16 << 10
+
+// anyHash finds a file's hash in what a person typed: the hash itself, or a
+// link to the file on this server.
+var anyHash = regexp.MustCompile(`[a-fA-F0-9]{64}`)
 
 // ReportResponse represents the response for a submitted report.
 type ReportResponse struct {
@@ -41,46 +53,69 @@ type ReportResponse struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
-// submitReport handles POST /report
+// submitReport handles POST /report: a report without a signature, from
+// somebody who may have no account. It is limited (see
+// ModerationService.CreateUnverifiedReport) and queued after signed reports.
 func submitReport(services core.Services) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		form := strings.HasPrefix(c.ContentType(), "application/x-www-form-urlencoded")
+		fail := func(status int, code, msg string) {
+			if form {
+				setReportPageHeaders(c)
+				c.String(status, reportResultHTML(false, msg))
+				c.Abort()
+				return
+			}
+			clerrors.New(code, msg, status).Abort(c)
+		}
 		var req ReportRequest
-		if err := c.BindJSON(&req); err != nil {
-			clerrors.BadRequest(clerrors.CodeInvalidInput, "invalid request body").WriteResponse(c.Writer)
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxReportBody)
+		if err := c.ShouldBind(&req); err != nil {
+			fail(http.StatusBadRequest, clerrors.CodeInvalidInput, "The report could not be read.")
 			return
 		}
-
-		// Validate reason
+		if req.BlobHash == "" {
+			req.BlobHash = req.BlobURL
+		}
+		hash := anyHash.FindString(req.BlobHash)
+		if hash == "" {
+			fail(http.StatusBadRequest, clerrors.CodeInvalidFormat, "Please give the file's address on this server, or its 64-character hash.")
+			return
+		}
 		if !validReasons[req.Reason] {
-			clerrors.BadRequest(clerrors.CodeValidationFailed, "invalid reason: must be one of csam, illegal, copyright, abuse, other").Abort(c)
+			fail(http.StatusBadRequest, clerrors.CodeValidationFailed, "Please choose what is wrong with the file.")
 			return
 		}
-
-		// Validate blob hash format
-		if !sha256Regex.MatchString(req.BlobHash) {
-			clerrors.BadRequest(clerrors.CodeInvalidFormat, "invalid blob_hash: must be a valid SHA-256 hash").Abort(c)
+		// The address is made here, never taken from the sender: a moderator
+		// must not be handed a link to somewhere else.
+		fileURL := c.Request.Host + "/" + strings.ToLower(hash)
+		details := strings.TrimSpace(req.Details)
+		if contact := strings.TrimSpace(req.Contact); contact != "" {
+			// First, so that a long text cannot push it over the limit.
+			details = strings.TrimSpace("Contact: " + core.CutText(contact, 200) + "\n\n" + details)
+		}
+		report, err := services.Moderation().CreateUnverifiedReport(
+			c.Request.Context(), countedAddr(c.ClientIP()), hash, fileURL, core.ReportReason(req.Reason), details)
+		switch {
+		case errors.Is(err, core.ErrReportFileUnknown):
+			fail(http.StatusNotFound, clerrors.CodeResourceNotFound, "This server has no file with that address. Please check the address.")
+			return
+		case errors.Is(err, core.ErrReportAlreadyOpen):
+			fail(http.StatusConflict, clerrors.CodeResourceConflict, core.ErrReportAlreadyOpen.Error()+".")
+			return
+		case errors.Is(err, core.ErrReportLimit):
+			c.Header("Retry-After", "3600")
+			fail(http.StatusTooManyRequests, clerrors.CodeRateLimitExceeded, "Too many reports were sent in the last hour. Please try again later.")
+			return
+		case err != nil:
+			fail(http.StatusInternalServerError, clerrors.CodeInternalError, "The report could not be saved. Please try again later.")
 			return
 		}
-
-		// If no URL provided, construct one
-		if req.BlobURL == "" {
-			req.BlobURL = c.Request.Host + "/" + req.BlobHash
-		}
-
-		// Create the report
-		report, err := services.Moderation().CreateReport(
-			c.Request.Context(),
-			req.ReporterPubkey,
-			req.BlobHash,
-			req.BlobURL,
-			core.ReportReason(req.Reason),
-			req.Details,
-		)
-		if err != nil {
-			clerrors.InternalError(clerrors.CodeInternalError, "failed to create report").Abort(c)
+		if form {
+			setReportPageHeaders(c)
+			c.String(http.StatusCreated, reportResultHTML(true, ""))
 			return
 		}
-
 		c.JSON(http.StatusCreated, ReportResponse{
 			ID:        report.ID,
 			Status:    string(report.Status),

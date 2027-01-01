@@ -101,9 +101,20 @@ func (e *preserveEnv) call(method, path string, body any) *httptest.ResponseReco
 	return w
 }
 
+var reportSenders int
+
 func (e *preserveEnv) report(hash, reason string) int {
 	e.t.Helper()
-	w := e.call(http.MethodPost, "/report", map[string]string{"blob_hash": hash, "reason": reason})
+	// Each report from a sender of its own: one address may have only one
+	// open unsigned report per file.
+	reportSenders++
+	raw, err := json.Marshal(map[string]string{"blob_hash": hash, "reason": reason})
+	require.NoError(e.t, err)
+	req := httptest.NewRequest(http.MethodPost, "/report", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = fmt.Sprintf("198.51.100.%d:4000", reportSenders%250+1)
+	w := httptest.NewRecorder()
+	e.r.ServeHTTP(w, req)
 	require.Equal(e.t, http.StatusCreated, w.Code, w.Body.String())
 	var resp ReportResponse
 	require.NoError(e.t, json.Unmarshal(w.Body.Bytes(), &resp))

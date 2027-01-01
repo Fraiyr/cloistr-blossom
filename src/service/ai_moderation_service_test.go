@@ -62,6 +62,10 @@ func newMockModerationService() *mockModerationService {
 
 // ReportService methods
 
+func (m *mockModerationService) CreateUnverifiedReport(ctx context.Context, addr, blobHash, blobURL string, reason core.ReportReason, details string) (*core.Report, error) {
+	return nil, nil
+}
+
 func (m *mockModerationService) CreateReport(ctx context.Context, reporterPubkey, blobHash, blobURL string, reason core.ReportReason, details string) (*core.Report, error) {
 	report := &core.Report{
 		ID:             int32(len(m.reports) + 1),

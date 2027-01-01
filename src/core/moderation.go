@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 var (
@@ -32,6 +33,15 @@ var (
 	// ErrReportNotPreserved is returned when a storage hold is recorded for a
 	// report that is not preserved.
 	ErrReportNotPreserved = errors.New("only a preserved report has a storage hold")
+	// ErrReportFileUnknown: an unsigned report names a file this server has
+	// never had (and has not removed).
+	ErrReportFileUnknown = errors.New("this server has no file with that hash")
+	// ErrReportAlreadyOpen: the same address already has an open unsigned
+	// report about this file.
+	ErrReportAlreadyOpen = errors.New("a report about this file from you is already waiting for review")
+	// ErrReportLimit: too many unsigned reports, from this address or from
+	// everyone, in the last hour.
+	ErrReportLimit = errors.New("too many reports were sent in the last hour; please try again later")
 	// ErrReportNotPending is returned when a report already acted on would be
 	// moved to another category.
 	ErrReportNotPending = errors.New("only a pending report can change category")
@@ -150,6 +160,10 @@ type RemovedBlob struct {
 type ReportService interface {
 	// CreateReport creates a new report.
 	CreateReport(ctx context.Context, reporterPubkey, blobHash, blobURL string, reason ReportReason, details string) (*Report, error)
+	// CreateUnverifiedReport files a report sent without a signature, from
+	// the plain report form. addr is the sender's address; only a keyed
+	// fingerprint of it is stored.
+	CreateUnverifiedReport(ctx context.Context, addr, blobHash, blobURL string, reason ReportReason, details string) (*Report, error)
 
 	// GetReport returns a report by ID.
 	GetReport(ctx context.Context, id int32) (*Report, error)
@@ -244,4 +258,14 @@ type ModerationService interface {
 
 	// GetRemovedBlob returns details about a removed blob hash.
 	GetRemovedBlob(ctx context.Context, hash string) (*RemovedBlob, error)
+}
+
+// CutText cuts s to at most max bytes without splitting a character, and drops
+// what a PostgreSQL text column refuses (invalid UTF-8, zero bytes).
+func CutText(s string, max int) string {
+	s = strings.ReplaceAll(strings.ToValidUTF8(s, ""), "\x00", "")
+	if len(s) <= max {
+		return s
+	}
+	return strings.ToValidUTF8(s[:max], "")
 }

@@ -764,7 +764,11 @@ func listReports(services core.Services) gin.HandlerFunc {
 		var reports []*core.Report
 		var err error
 
-		if status != "" {
+		if status == string(core.ReportStatusPending) {
+			// The waiting ones in the order they need looking at: this page
+			// shows at most 100, and a flood must not push csam off it.
+			reports, err = services.Moderation().ListPendingReports(ctx.Request.Context(), int(limit), int(offset))
+		} else if status != "" {
 			reports, err = services.Moderation().ListReportsByStatus(
 				ctx.Request.Context(),
 				core.ReportStatus(status),

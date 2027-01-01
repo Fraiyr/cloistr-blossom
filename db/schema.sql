@@ -55,7 +55,15 @@ CREATE TABLE IF NOT EXISTS reports
     blob_size       BIGINT,
     blob_type       TEXT,
     hold_set_at     BIGINT,
-    hold_set_by     TEXT
+    hold_set_by     TEXT,
+    unverified      BOOLEAN NOT NULL DEFAULT FALSE,
+    reporter_addr   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS report_addr_key
+(
+    id  INTEGER PRIMARY KEY,
+    key TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS blocklist

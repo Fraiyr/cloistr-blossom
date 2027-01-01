@@ -223,6 +223,11 @@ type ModerationConfig struct {
 	// (2) uploading the file again answers that it was removed, which tells the
 	// uploader about the report.
 	HideReportedCSAM bool `yaml:"hide_reported_csam"`
+	// ReportPage serves the plain report page at GET /report, for people
+	// without an account. Off by default: its words are a public text and
+	// need the operator's approval before it is switched on. Reports sent
+	// to POST /report are accepted (with limits) either way.
+	ReportPage bool `yaml:"report_page"`
 	// UndecidedReportDays: a file its owner has deleted is kept while a csam
 	// report about it is undecided. 0, the default, keeps it until a person
 	// decides. A number carries the delete out after that many days although

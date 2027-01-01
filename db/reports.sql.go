@@ -10,10 +10,37 @@ import (
 	"database/sql"
 )
 
+const countUnverifiedReportsFromAddrSince = `-- name: CountUnverifiedReportsFromAddrSince :one
+SELECT COUNT(*) FROM reports WHERE unverified AND reporter_addr = $1 AND created_at >= $2
+`
+
+type CountUnverifiedReportsFromAddrSinceParams struct {
+	ReporterAddr sql.NullString
+	CreatedAt    int64
+}
+
+func (q *Queries) CountUnverifiedReportsFromAddrSince(ctx context.Context, arg CountUnverifiedReportsFromAddrSinceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countUnverifiedReportsFromAddrSince, arg.ReporterAddr, arg.CreatedAt)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countUnverifiedReportsSince = `-- name: CountUnverifiedReportsSince :one
+SELECT COUNT(*) FROM reports WHERE unverified AND created_at >= $1
+`
+
+func (q *Queries) CountUnverifiedReportsSince(ctx context.Context, createdAt int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countUnverifiedReportsSince, createdAt)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createReport = `-- name: CreateReport :one
 INSERT INTO reports (reporter_pubkey, blob_hash, blob_url, reason, details, status, created_at)
 VALUES ($1, $2, $3, $4, $5, 'pending', $6)
-RETURNING id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by
+RETURNING id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by, unverified, reporter_addr
 `
 
 type CreateReportParams struct {
@@ -53,6 +80,57 @@ func (q *Queries) CreateReport(ctx context.Context, arg CreateReportParams) (Rep
 		&i.BlobType,
 		&i.HoldSetAt,
 		&i.HoldSetBy,
+		&i.Unverified,
+		&i.ReporterAddr,
+	)
+	return i, err
+}
+
+const createUnverifiedReport = `-- name: CreateUnverifiedReport :one
+INSERT INTO reports (blob_hash, blob_url, reason, details, status, created_at, unverified, reporter_addr)
+VALUES ($1, $2, $3, $4, 'pending', $5, TRUE, $6)
+RETURNING id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by, unverified, reporter_addr
+`
+
+type CreateUnverifiedReportParams struct {
+	BlobHash     string
+	BlobUrl      string
+	Reason       string
+	Details      sql.NullString
+	CreatedAt    int64
+	ReporterAddr sql.NullString
+}
+
+func (q *Queries) CreateUnverifiedReport(ctx context.Context, arg CreateUnverifiedReportParams) (Report, error) {
+	row := q.db.QueryRowContext(ctx, createUnverifiedReport,
+		arg.BlobHash,
+		arg.BlobUrl,
+		arg.Reason,
+		arg.Details,
+		arg.CreatedAt,
+		arg.ReporterAddr,
+	)
+	var i Report
+	err := row.Scan(
+		&i.ID,
+		&i.ReporterPubkey,
+		&i.BlobHash,
+		&i.BlobUrl,
+		&i.Reason,
+		&i.Details,
+		&i.Status,
+		&i.ActionTaken,
+		&i.ReviewedBy,
+		&i.CreatedAt,
+		&i.ReviewedAt,
+		&i.UploaderPubkey,
+		&i.UploadedAt,
+		&i.BlobSize,
+		&i.BlobType,
+		&i.HoldSetAt,
+		&i.HoldSetBy,
+		&i.Unverified,
+		&i.ReporterAddr,
 	)
 	return i, err
 }
@@ -71,7 +149,7 @@ func (q *Queries) GetPendingReportCount(ctx context.Context) (int64, error) {
 }
 
 const getReport = `-- name: GetReport :one
-SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by
+SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by, unverified, reporter_addr
 FROM reports
 WHERE id = $1
 LIMIT 1
@@ -98,8 +176,21 @@ func (q *Queries) GetReport(ctx context.Context, id int32) (Report, error) {
 		&i.BlobType,
 		&i.HoldSetAt,
 		&i.HoldSetBy,
+		&i.Unverified,
+		&i.ReporterAddr,
 	)
 	return i, err
+}
+
+const getReportAddrKey = `-- name: GetReportAddrKey :one
+SELECT key FROM report_addr_key WHERE id = 1
+`
+
+func (q *Queries) GetReportAddrKey(ctx context.Context) (string, error) {
+	row := q.db.QueryRowContext(ctx, getReportAddrKey)
+	var key string
+	err := row.Scan(&key)
+	return key, err
 }
 
 const getReportCountByBlobHash = `-- name: GetReportCountByBlobHash :one
@@ -183,6 +274,25 @@ func (q *Queries) HasCSAMReportSince(ctx context.Context, arg HasCSAMReportSince
 	return reported, err
 }
 
+const hasOpenUnverifiedReport = `-- name: HasOpenUnverifiedReport :one
+SELECT EXISTS(
+    SELECT 1 FROM reports
+    WHERE blob_hash = $1 AND reporter_addr = $2 AND unverified AND status = 'pending'
+) AS open
+`
+
+type HasOpenUnverifiedReportParams struct {
+	BlobHash     string
+	ReporterAddr sql.NullString
+}
+
+func (q *Queries) HasOpenUnverifiedReport(ctx context.Context, arg HasOpenUnverifiedReportParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasOpenUnverifiedReport, arg.BlobHash, arg.ReporterAddr)
+	var open bool
+	err := row.Scan(&open)
+	return open, err
+}
+
 const hasPendingCSAMReport = `-- name: HasPendingCSAMReport :one
 SELECT EXISTS(
     SELECT 1 FROM reports r WHERE lower(r.blob_hash) = $1 AND r.reason = 'csam' AND r.status = 'pending'
@@ -197,8 +307,18 @@ func (q *Queries) HasPendingCSAMReport(ctx context.Context, blobHash string) (bo
 	return pending, err
 }
 
+const insertReportAddrKey = `-- name: InsertReportAddrKey :exec
+INSERT INTO report_addr_key(id, key) VALUES (1, $1)
+ON CONFLICT (id) DO NOTHING
+`
+
+func (q *Queries) InsertReportAddrKey(ctx context.Context, key string) error {
+	_, err := q.db.ExecContext(ctx, insertReportAddrKey, key)
+	return err
+}
+
 const listAllReports = `-- name: ListAllReports :many
-SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by
+SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by, unverified, reporter_addr
 FROM reports
 ORDER BY created_at DESC
 LIMIT $1 OFFSET $2
@@ -236,6 +356,8 @@ func (q *Queries) ListAllReports(ctx context.Context, arg ListAllReportsParams) 
 			&i.BlobType,
 			&i.HoldSetAt,
 			&i.HoldSetBy,
+			&i.Unverified,
+			&i.ReporterAddr,
 		); err != nil {
 			return nil, err
 		}
@@ -256,7 +378,7 @@ SELECT id, status, created_at, reviewed_at, hold_set_at,
 FROM reports
 WHERE (reason = 'csam' AND status = 'pending')
    OR (status = 'preserved' AND reviewed_at > $1)
-ORDER BY (status = 'preserved') DESC, id
+ORDER BY (status = 'preserved') DESC, unverified ASC, id
 LIMIT 1000
 `
 
@@ -301,10 +423,10 @@ func (q *Queries) ListCSAMAlerts(ctx context.Context, reviewedAt sql.NullInt64) 
 }
 
 const listPendingReports = `-- name: ListPendingReports :many
-SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by
+SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by, unverified, reporter_addr
 FROM reports
 WHERE status = 'pending'
-ORDER BY created_at ASC
+ORDER BY (reason = 'csam') DESC, unverified ASC, created_at ASC
 LIMIT $1 OFFSET $2
 `
 
@@ -313,6 +435,8 @@ type ListPendingReportsParams struct {
 	Offset int32
 }
 
+// csam first, then signed before unsigned: a flood of unsigned reports must
+// not bury the ones that matter.
 func (q *Queries) ListPendingReports(ctx context.Context, arg ListPendingReportsParams) ([]Report, error) {
 	rows, err := q.db.QueryContext(ctx, listPendingReports, arg.Limit, arg.Offset)
 	if err != nil {
@@ -340,6 +464,8 @@ func (q *Queries) ListPendingReports(ctx context.Context, arg ListPendingReports
 			&i.BlobType,
 			&i.HoldSetAt,
 			&i.HoldSetBy,
+			&i.Unverified,
+			&i.ReporterAddr,
 		); err != nil {
 			return nil, err
 		}
@@ -355,7 +481,7 @@ func (q *Queries) ListPendingReports(ctx context.Context, arg ListPendingReports
 }
 
 const listReportsByBlobHash = `-- name: ListReportsByBlobHash :many
-SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by
+SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by, unverified, reporter_addr
 FROM reports
 WHERE blob_hash = $1
 ORDER BY created_at DESC
@@ -388,6 +514,8 @@ func (q *Queries) ListReportsByBlobHash(ctx context.Context, blobHash string) ([
 			&i.BlobType,
 			&i.HoldSetAt,
 			&i.HoldSetBy,
+			&i.Unverified,
+			&i.ReporterAddr,
 		); err != nil {
 			return nil, err
 		}
@@ -403,7 +531,7 @@ func (q *Queries) ListReportsByBlobHash(ctx context.Context, blobHash string) ([
 }
 
 const listReportsByStatus = `-- name: ListReportsByStatus :many
-SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by
+SELECT id, reporter_pubkey, blob_hash, blob_url, reason, details, status, action_taken, reviewed_by, created_at, reviewed_at, uploader_pubkey, uploaded_at, blob_size, blob_type, hold_set_at, hold_set_by, unverified, reporter_addr
 FROM reports
 WHERE status = $1
 ORDER BY created_at DESC
@@ -443,6 +571,8 @@ func (q *Queries) ListReportsByStatus(ctx context.Context, arg ListReportsByStat
 			&i.BlobType,
 			&i.HoldSetAt,
 			&i.HoldSetBy,
+			&i.Unverified,
+			&i.ReporterAddr,
 		); err != nil {
 			return nil, err
 		}

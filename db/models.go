@@ -194,6 +194,13 @@ type Report struct {
 	BlobType       sql.NullString
 	HoldSetAt      sql.NullInt64
 	HoldSetBy      sql.NullString
+	Unverified     bool
+	ReporterAddr   sql.NullString
+}
+
+type ReportAddrKey struct {
+	ID  int32
+	Key string
 }
 
 type TakenBackDeletion struct {

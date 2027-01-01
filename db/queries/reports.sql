@@ -10,10 +10,12 @@ WHERE id = $1
 LIMIT 1;
 
 -- name: ListPendingReports :many
+-- csam first, then signed before unsigned: a flood of unsigned reports must
+-- not bury the ones that matter.
 SELECT *
 FROM reports
 WHERE status = 'pending'
-ORDER BY created_at ASC
+ORDER BY (reason = 'csam') DESC, unverified ASC, created_at ASC
 LIMIT $1 OFFSET $2;
 
 -- name: ListAllReports :many
@@ -103,7 +105,7 @@ SELECT id, status, created_at, reviewed_at, hold_set_at,
 FROM reports
 WHERE (reason = 'csam' AND status = 'pending')
    OR (status = 'preserved' AND reviewed_at > $1)
-ORDER BY (status = 'preserved') DESC, id
+ORDER BY (status = 'preserved') DESC, unverified ASC, id
 LIMIT 1000;
 
 -- name: SetReportHold :execrows
@@ -111,3 +113,27 @@ LIMIT 1000;
 UPDATE reports
 SET hold_set_at = $2, hold_set_by = $3
 WHERE id = $1 AND status = 'preserved' AND hold_set_at IS NULL;
+
+-- name: CreateUnverifiedReport :one
+INSERT INTO reports (blob_hash, blob_url, reason, details, status, created_at, unverified, reporter_addr)
+VALUES ($1, $2, $3, $4, 'pending', $5, TRUE, $6)
+RETURNING *;
+
+-- name: HasOpenUnverifiedReport :one
+SELECT EXISTS(
+    SELECT 1 FROM reports
+    WHERE blob_hash = $1 AND reporter_addr = $2 AND unverified AND status = 'pending'
+) AS open;
+
+-- name: CountUnverifiedReportsSince :one
+SELECT COUNT(*) FROM reports WHERE unverified AND created_at >= $1;
+
+-- name: CountUnverifiedReportsFromAddrSince :one
+SELECT COUNT(*) FROM reports WHERE unverified AND reporter_addr = $1 AND created_at >= $2;
+
+-- name: InsertReportAddrKey :exec
+INSERT INTO report_addr_key(id, key) VALUES (1, $1)
+ON CONFLICT (id) DO NOTHING;
+
+-- name: GetReportAddrKey :one
+SELECT key FROM report_addr_key WHERE id = 1;
