@@ -22,9 +22,17 @@ import (
 // canvas, not the file; a JPEG can repeat its scans hundreds of times and keep
 // the processor busy for each one. The header is read first and costs nothing.
 const (
-	// MaxDecodePixels is the largest canvas decoded (12 Mpx, about 100 MB at
-	// 8 bytes a pixel). The pods have 1 GiB.
-	MaxDecodePixels = 12_000_000
+	// MaxDecodePixels is the largest canvas decoded: 25 Mpx, so that phone
+	// photos (up to 5712 x 4284) are resized. Measured worst case at this
+	// size: a 16-bit RGBA PNG, 290 MB peak in 1.2 s.
+	MaxDecodePixels = 25_000_000
+	// MaxHeavyJPEGPixels is the limit for a progressive or four-channel
+	// (CMYK) JPEG, which keeps every coefficient in memory: measured 776 MB
+	// peak at 25 Mpx, so about 520 MB here.
+	MaxHeavyJPEGPixels = 16_777_216
+	// MaxJPEGWork bounds scans times pixels (30 scans at 12 Mpx): each scan
+	// is decoded over the whole picture again.
+	MaxJPEGWork = 360_000_000
 	// MaxDecodeSide: resizing builds a table for every pixel of the long
 	// side (about 96 bytes each), so a 12,000,000 x 1 strip at the pixel
 	// limit still took 1.16 GB.
@@ -82,8 +90,13 @@ func checkDecodable(src []byte) (image.Config, string, error) {
 		}
 	}
 	if format == "jpeg" {
-		if n := jpegScans(src); n > MaxJPEGScans {
-			return cfg, format, fmt.Errorf("%w: %d scans", ErrImageTooLarge, n)
+		px := int64(cfg.Width) * int64(cfg.Height)
+		n := jpegScans(src)
+		if n > MaxJPEGScans || int64(n)*px > MaxJPEGWork {
+			return cfg, format, fmt.Errorf("%w: %d scans over %d pixels", ErrImageTooLarge, n, px)
+		}
+		if progressive, components := jpegFrame(src); (progressive || components == 4) && px > MaxHeavyJPEGPixels {
+			return cfg, format, fmt.Errorf("%w: progressive or four-channel jpeg of %d pixels", ErrImageTooLarge, px)
 		}
 	}
 	// GIF and WebP: the decoders used here read the first frame only (an
@@ -320,4 +333,26 @@ func orient(img image.Image, o int) image.Image {
 		return imaging.Rotate90(img)
 	}
 	return img
+}
+
+// jpegFrame reads the start-of-frame segment: whether the JPEG is progressive
+// and how many colour components it has.
+func jpegFrame(src []byte) (progressive bool, components int) {
+	for i := 2; i+4 <= len(src) && src[i] == 0xFF; {
+		marker, n := src[i+1], int(binary.BigEndian.Uint16(src[i+2:i+4]))
+		if n < 2 || i+2+n > len(src) {
+			return false, 0
+		}
+		switch marker {
+		case 0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF:
+			if n >= 8 {
+				return marker == 0xC2 || marker == 0xC6 || marker == 0xCA || marker == 0xCE, int(src[i+9])
+			}
+			return false, 0
+		case 0xDA:
+			return false, 0
+		}
+		i += 2 + n
+	}
+	return false, 0
 }

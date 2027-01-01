@@ -248,6 +248,17 @@ func getThumbnail(
 
 		// Generate thumbnail
 		width, height = media.SnapSize(width), media.SnapSize(height)
+		// The original (up to 30 MB) is read whole: room in the budget first.
+		if blobs := services.Blob(); blobs != nil {
+			if desc, err := blobs.GetDescriptor(ctx.Request.Context(), hash); err == nil && desc != nil {
+				release, ok := wholeFiles.reserve(2*min(desc.Size, int64(media.MaxProcessBytes)), wholeFileWait)
+				if !ok {
+					abortDownloadsBusy(ctx)
+					return
+				}
+				defer release()
+			}
+		}
 		result, err := services.Media().GetThumbnail(ctx.Request.Context(), hash, width, height)
 		if abortImageLimit(ctx, err) {
 			return

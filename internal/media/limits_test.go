@@ -57,8 +57,8 @@ func TestProcessRefusesAHugeCanvasBeforeDecoding(t *testing.T) {
 	if mb := (b.TotalAlloc - a.TotalAlloc) >> 20; mb > 10 || time.Since(start) > time.Second {
 		t.Fatalf("refusal cost %d MB and %v", mb, time.Since(start))
 	}
-	if _, err := NewImageProcessor().Process(bytes.NewReader(pngClaiming(t, 3000, 4001)), ProcessOptions{Width: 150}); !errors.Is(err, ErrImageTooLarge) {
-		t.Fatalf("just over 12 Mpx: %v", err)
+	if _, err := NewImageProcessor().Process(bytes.NewReader(pngClaiming(t, 5001, 5000)), ProcessOptions{Width: 150}); !errors.Is(err, ErrImageTooLarge) {
+		t.Fatalf("just over 25 Mpx: %v", err)
 	}
 }
 
@@ -296,5 +296,54 @@ func TestProcessNeverWritesGIF(t *testing.T) {
 	res, err := NewImageProcessor().Process(bytes.NewReader(stripPNG(t, 8, 8)), ProcessOptions{Format: FormatGIF})
 	if err != nil || res.Format != FormatPNG {
 		t.Fatalf("got %v, %v", res, err)
+	}
+}
+
+// Phone photos are resized: 5712 x 4284 (24.5 Mpx) passes the header check.
+func TestPhonePhotoSizesPass(t *testing.T) {
+	for _, wh := range [][2]uint32{{4032, 3024}, {5712, 4284}} {
+		if _, _, err := checkDecodable(pngClaiming(t, wh[0], wh[1])); err != nil {
+			t.Errorf("%dx%d: %v", wh[0], wh[1], err)
+		}
+	}
+}
+
+func TestJPEGFrameIsRead(t *testing.T) {
+	if p, c := jpegFrame(jpegWithScans(t, 0)); p || c != 3 {
+		t.Fatalf("baseline colour jpeg read as progressive=%v components=%d", p, c)
+	}
+}
+
+// jpegClaiming rewrites a baseline JPEG's frame header: size, and SOF2
+// (progressive) when asked. Enough for the header checks.
+func jpegClaiming(t *testing.T, w, h uint16, progressive bool) []byte {
+	t.Helper()
+	src := jpegWithScans(t, 0)
+	for i := 2; i+4 <= len(src); {
+		n := int(binary.BigEndian.Uint16(src[i+2 : i+4]))
+		if src[i+1] == 0xC0 {
+			if progressive {
+				src[i+1] = 0xC2
+			}
+			binary.BigEndian.PutUint16(src[i+5:], h)
+			binary.BigEndian.PutUint16(src[i+7:], w)
+			return src
+		}
+		i += 2 + n
+	}
+	t.Fatal("no frame header")
+	return nil
+}
+
+// A progressive JPEG keeps every coefficient: measured 776 MB at 25 Mpx.
+func TestProgressiveJPEGHasTheLowerLimit(t *testing.T) {
+	if _, _, err := checkDecodable(jpegClaiming(t, 4200, 4200, true)); !errors.Is(err, ErrImageTooLarge) {
+		t.Fatalf("progressive 17.6 Mpx: %v", err)
+	}
+	if _, _, err := checkDecodable(jpegClaiming(t, 4200, 4200, false)); err != nil {
+		t.Fatalf("baseline 17.6 Mpx: %v", err)
+	}
+	if _, _, err := checkDecodable(jpegClaiming(t, 4000, 4000, true)); err != nil {
+		t.Fatalf("progressive 16 Mpx: %v", err)
 	}
 }

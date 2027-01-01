@@ -99,6 +99,9 @@ type thumbServices struct{ core.Services }
 
 func (thumbServices) Media() core.MediaService { return unavailableThumbs{} }
 
+// Blob has nothing to say about sizes here; the lookup fails in Media.
+func (thumbServices) Blob() core.BlobStorage { return nil }
+
 func TestThumbnail_FailedLookupIsNotNotFound(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

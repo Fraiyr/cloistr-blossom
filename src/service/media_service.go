@@ -150,7 +150,10 @@ func (s *mediaService) GetThumbnail(ctx context.Context, hash string, width, hei
 		return nil, err
 	}
 	defer release()
-	original, err := s.blobs.GetFromHash(ctx, hash)
+	// A hanging object store must not hold the slot.
+	fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	original, err := s.blobs.GetFromHash(fetchCtx, hash)
 	if err != nil {
 		return nil, fmt.Errorf("get blob: %w", err)
 	}

@@ -2,12 +2,14 @@ package gin
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"mime"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/media"
@@ -224,22 +226,44 @@ func getBlob(
 			}
 		}
 
+		// Room in the memory budget for the whole file, before it is read.
+		if desc, err := services.Blob().GetDescriptor(ctx.Request.Context(), hash); err == nil && desc != nil {
+			release, ok := wholeFiles.reserve(2*desc.Size, wholeFileWait)
+			if !ok {
+				abortDownloadsBusy(ctx)
+				return
+			}
+			defer release()
+		}
 		// Take the place in the decode queue before fetching the file, so a
 		// request that waits holds no memory.
+		// The slot is given back as soon as the picture is made, and before
+		// any answer is written: a slow reader must not hold it.
+		releaseDecode := func() {}
+		fetchCtx := ctx.Request.Context()
 		if needsProcessing && exists {
 			release, err := media.Reserve()
 			if err != nil {
 				abortImageLimit(ctx, err)
 				return
 			}
-			defer release()
+			var once sync.Once
+			releaseDecode = func() { once.Do(release) }
+			defer releaseDecode()
 			opts.SlotHeld = true
+			// Nor may a hanging object store.
+			var cancel context.CancelFunc
+			fetchCtx, cancel = context.WithTimeout(fetchCtx, slotFetchTimeout)
+			defer cancel()
 		}
 		blob, err := bud01.GetBlob(
-			ctx.Request.Context(),
+			fetchCtx,
 			services,
 			hash,
 		)
+		if err != nil {
+			releaseDecode()
+		}
 		if errors.Is(err, bud01.ErrBlobUndecryptable) {
 			// A key problem on this server, not a missing blob: say so
 			// loudly instead of 404, and never fall back to the stored bytes.
@@ -274,6 +298,7 @@ func getBlob(
 
 		fileBytes := blob.Blob
 		writeOriginal := func() {
+			releaseDecode()
 			contentType := blobContentType(blob.Type, func() []byte { return fileBytes })
 			setSecurityHeaders(ctx, contentType, hash)
 			ctx.Header("Content-Type", contentType)
@@ -298,6 +323,7 @@ func getBlob(
 
 		// Process image
 		result, err := processor.Process(bytes.NewReader(fileBytes), opts)
+		releaseDecode()
 		if errors.Is(err, media.ErrImageBusy) {
 			abortImageLimit(ctx, err)
 			return
@@ -372,3 +398,15 @@ func hasBlob(
 		ctx.Status(http.StatusOK)
 	}
 }
+
+// abortDownloadsBusy answers when the memory budget for whole files stayed
+// full: 503 with Retry-After, never a partial file.
+func abortDownloadsBusy(ctx *gin.Context) {
+	metrics.DownloadsTotal.WithLabelValues("busy").Inc()
+	ctx.Header("Retry-After", "5")
+	clerrors.New(clerrors.CodeServiceUnavailable, "the server is sending many large files right now; please try again in a few seconds", http.StatusServiceUnavailable).Abort(ctx)
+}
+
+// slotFetchTimeout bounds reading the stored file while the decode slot is
+// held, so a hanging object store cannot block every thumbnail.
+const slotFetchTimeout = 10 * time.Second
