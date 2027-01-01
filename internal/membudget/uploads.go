@@ -119,6 +119,25 @@ func (b *stepBudget) give(u *Upload, need int64) bool {
 	return true
 }
 
+// Done says that the body was read whole: it needs no more room than it holds.
+// A body of unknown length would otherwise keep others waiting for room it
+// might still have needed.
+func (u *Upload) Done() {
+	u.b.mu.Lock()
+	defer u.b.mu.Unlock()
+	if u.most == u.held {
+		return
+	}
+	u.most = u.held
+	u.b.wake()
+}
+
+// wake lets those who wait look again. The caller holds mu.
+func (b *stepBudget) wake() {
+	close(b.freed)
+	b.freed = make(chan struct{})
+}
+
 // Release gives all room back. Calling it again does nothing.
 func (u *Upload) Release() {
 	u.b.mu.Lock()
@@ -129,6 +148,5 @@ func (u *Upload) Release() {
 	u.b.used -= u.held
 	u.held = 0
 	delete(u.b.holders, u)
-	close(u.b.freed)
-	u.b.freed = make(chan struct{})
+	u.b.wake()
 }
