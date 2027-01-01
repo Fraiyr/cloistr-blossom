@@ -40,6 +40,8 @@ func (c *BatchController) BatchUpload(ctx *gin.Context) {
 	}
 
 	// Parse multipart form
+	// The form is read before any file: its body must keep moving.
+	watchProgress(ctx)
 	form, err := ctx.MultipartForm()
 	if err != nil {
 		clerrors.BadRequest(clerrors.CodeInvalidInput, fmt.Sprintf("failed to parse form: %v", err)).Abort(ctx)
@@ -89,7 +91,7 @@ func (c *BatchController) BatchUpload(ctx *gin.Context) {
 			releaseFile()
 			releaseFile = nil
 		}
-		r, ok := membudget.ReserveFile(fileHeader.Size)
+		r, ok := membudget.ReserveUpload(fileHeader.Size)
 		if !ok {
 			ctx.Header("Retry-After", "5")
 			clerrors.New(clerrors.CodeServiceUnavailable, "the server is receiving many large files right now; please try again in a few seconds", http.StatusServiceUnavailable).Abort(ctx)

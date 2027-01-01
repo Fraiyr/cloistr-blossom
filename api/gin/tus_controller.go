@@ -557,11 +557,12 @@ func (h *TusHandler) appendBody(ctx *gin.Context, info *core.TusUpload, offset i
 	if n := ctx.Request.ContentLength; n >= 0 && n < chunk {
 		chunk = n
 	}
-	release, ok := membudget.ReserveFile(chunk)
+	release, ok := membudget.ReserveUpload(chunk)
 	if !ok {
 		return offset, membudget.ErrBusy
 	}
 	defer release()
+	watchProgress(ctx)
 	data, err := io.ReadAll(io.LimitReader(ctx.Request.Body, remaining+1))
 	if err != nil {
 		return offset, fmt.Errorf("read chunk: %w", err)
@@ -582,11 +583,12 @@ func (h *TusHandler) matchStoredTail(ctx *gin.Context, info *core.TusUpload, off
 	if n := ctx.Request.ContentLength; n >= 0 && n < chunk {
 		chunk = n
 	}
-	release, ok := membudget.ReserveFile(chunk)
+	release, ok := membudget.ReserveUpload(chunk)
 	if !ok {
 		return offset, membudget.ErrBusy
 	}
 	defer release()
+	watchProgress(ctx)
 	data, err := io.ReadAll(io.LimitReader(ctx.Request.Body, remaining+1))
 	if err != nil {
 		return offset, fmt.Errorf("read chunk: %w", err)

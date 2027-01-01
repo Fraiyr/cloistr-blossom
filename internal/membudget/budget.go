@@ -39,6 +39,16 @@ var wholeFiles = newByteBudget(wholeFileBudget)
 // bounded too.
 var smallFiles = newByteBudget(512 << 20)
 
+// uploads is the budget of request bodies read whole. Their own, so that a
+// signed caller who sends slowly cannot starve downloads.
+var uploads = newByteBudget(768 << 20)
+
+// ReserveUpload makes room for a request body of the given size, counted at
+// twice its size, in the uploads' own budget.
+func ReserveUpload(size int64) (release func(), ok bool) {
+	return uploads.reserve(2*size, Wait)
+}
+
 // ReserveFile makes room for reading a whole file of the given size, counted
 // at twice its size; small files pass beside the budget. ok is false when no
 // room came free within Wait: the caller answers 503 with Retry-After.
