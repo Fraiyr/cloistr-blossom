@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,11 +15,10 @@ import (
 
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/db"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
-	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/pkg/config"
 )
 
 // A removed blob must not come back by any upload route. The check used to
-// live in the plain upload route only, so resumable, chunked, batch, media
+// live in the plain upload route only, so resumable, batch, media
 // and mirror saves stored removed bytes again. It now runs inside
 // SaveWithDedup, which every route saves through.
 
@@ -96,30 +94,6 @@ func TestBatchUpload_RefusesRemovedHash(t *testing.T) {
 	assert.Equal(t, 0, resp.SuccessCount)
 	assert.False(t, resp.Results[0].Success)
 	assert.Contains(t, resp.Results[0].Error, core.ErrHashRemoved.Error())
-	requireNotStored(t, blobs, hash)
-}
-
-func TestChunkedUpload_RefusesRemovedHash(t *testing.T) {
-	database, queries, _, blobs := removalEnv(t)
-	svc, err := NewChunkedUploadService(database, queries, nil, blobs, nil, nil,
-		&config.ChunkedUploadConfig{DefaultChunkSize: 1024, MinChunkSize: 1, MaxChunkSize: 1024, TempDir: filepath.Join(t.TempDir(), "chunks")},
-		"http://localhost", zap.NewNop())
-	require.NoError(t, err)
-	ctx := context.Background()
-	data := []byte("chunked bytes a moderator removed")
-	hash := hashOf(data)
-	markRemoved(t, queries, hash)
-
-	sess, err := svc.CreateSession(ctx, &core.CreateSessionRequest{Pubkey: rmAlice, TotalSize: int64(len(data)), MimeType: "text/plain"})
-	require.NoError(t, err)
-	_, err = svc.UploadChunk(ctx, sess.Session.ID, 0, data)
-	require.NoError(t, err)
-	// As in TestChunkedUpload_AppliesTierLimits: record the chunk directly.
-	_, err = database.Exec(`UPDATE upload_sessions SET chunks_received = 1 WHERE id = ?`, sess.Session.ID)
-	require.NoError(t, err)
-
-	_, err = svc.CompleteUpload(ctx, sess.Session.ID, "")
-	require.ErrorIs(t, err, core.ErrHashRemoved)
 	requireNotStored(t, blobs, hash)
 }
 

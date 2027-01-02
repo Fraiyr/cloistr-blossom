@@ -331,7 +331,6 @@ Server discovery and feature advertisement at `/.well-known/blossom`.
     "transcoding": true,
     "thumbnails": true,
     "subtitles": true,
-    "chunked_upload": true,
     "tus_upload": true,
     "batch_operations": true,
     "websocket_notify": true,
@@ -358,7 +357,7 @@ Server discovery and feature advertisement at `/.well-known/blossom`.
 
 **Production (files.cloistr.xyz), verified 2026-10-16.** These features are implemented but switched
 off in production, and the live endpoint reports them `false`: `transcoding` (the image also ships no
-FFmpeg), `chunked_upload` (the `/upload/chunked` routes are not registered), `federation`, `ipfs`,
+FFmpeg), `federation`, `ipfs`,
 `cdn` and `media_mirror`. Payments (BUD-07) are not advertised. Resumable uploads via tus are on. Read
 the live `GET /.well-known/blossom` rather than this example to learn what a server supports.
 
@@ -472,16 +471,6 @@ many. While the total for `csam` is reached, `cloistr_blossom_csam_reports_limit
 | DELETE | `/:hash/torrent` | Yes | Delete cached .torrent |
 
 **Features:** BEP 3/5/12/19, DHT bootstrap, WebSeeds, multi-tracker
-
-### Chunked Uploads
-
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| POST | `/upload/chunked` | Yes | Start session |
-| PUT | `/upload/chunked/:session/:chunk` | No | Upload chunk |
-| POST | `/upload/chunked/:session/complete` | No | Finalize |
-| DELETE | `/upload/chunked/:session` | No | Abort |
-| GET | `/upload/chunked/:session` | No | Get status |
 
 ### Resumable Uploads (tus)
 

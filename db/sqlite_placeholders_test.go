@@ -31,33 +31,31 @@ func TestNumberPlaceholders(t *testing.T) {
 	}
 }
 
-// TestSQLite_OutOfOrderPlaceholders runs a generated query whose $N
-// placeholders appear out of order (WHERE id = $1 after $2, $3) against SQLite.
+// TestSQLite_OutOfOrderPlaceholders runs a query whose $N placeholders appear
+// out of order (WHERE id = $1 after $2, $3), as sqlc writes them, on SQLite.
 func TestSQLite_OutOfOrderPlaceholders(t *testing.T) {
 	database, err := NewDB(filepath.Join(t.TempDir(), "t.sqlite3"), "migrations")
 	if err != nil {
 		t.Fatalf("NewDB: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
-	q := New(database)
 	ctx := context.Background()
 
-	if _, err := q.CreateUploadSession(ctx, CreateUploadSessionParams{
-		ID: "s1", Pubkey: "pk", TotalSize: 10, ChunkSize: 5, EncryptionMode: "none",
-		Status: "active", Created: 1, Updated: 1, ExpiresAt: 100,
-	}); err != nil {
-		t.Fatalf("CreateUploadSession: %v", err)
+	if _, err := database.ExecContext(ctx, `CREATE TABLE t (id TEXT, status TEXT, updated INTEGER)`); err != nil {
+		t.Fatal(err)
 	}
-	if err := q.UpdateUploadSessionStatus(ctx, UpdateUploadSessionStatusParams{
-		ID: "s1", Status: "complete", Updated: 2,
-	}); err != nil {
-		t.Fatalf("UpdateUploadSessionStatus: %v", err)
+	if _, err := database.ExecContext(ctx, `INSERT INTO t (id, status, updated) VALUES ($1, $2, $3)`, "s1", "active", 1); err != nil {
+		t.Fatal(err)
 	}
-	got, err := q.GetUploadSession(ctx, "s1")
-	if err != nil {
-		t.Fatalf("GetUploadSession: %v", err)
+	if _, err := database.ExecContext(ctx, `UPDATE t SET status = $2, updated = $3 WHERE id = $1`, "s1", "complete", 2); err != nil {
+		t.Fatal(err)
 	}
-	if got.Status != "complete" || got.Updated != 2 {
-		t.Fatalf("session after update: status=%q updated=%d, want complete/2", got.Status, got.Updated)
+	var status string
+	var updated int64
+	if err := database.QueryRowContext(ctx, `SELECT status, updated FROM t WHERE id = $1`, "s1").Scan(&status, &updated); err != nil {
+		t.Fatal(err)
+	}
+	if status != "complete" || updated != 2 {
+		t.Fatalf("after update: status=%q updated=%d, want complete/2", status, updated)
 	}
 }

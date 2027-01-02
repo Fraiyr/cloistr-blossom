@@ -3,14 +3,12 @@ package service
 import (
 	"bytes"
 	"context"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"git.aegis-hq.xyz/coldforge/cloistr-blossom/db"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/cache"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/ratelimit"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
@@ -87,42 +85,4 @@ func TestBatchUpload_AppliesTierLimits(t *testing.T) {
 	assert.False(t, resp.Results[1].Success, "text declared as an image is still text")
 	assert.Equal(t, core.ErrUploadMimeTypeNotAllowed.Error(), resp.Results[1].Error)
 	assert.Len(t, blobs.blobs, 1)
-}
-
-func TestChunkedUpload_AppliesTierLimits(t *testing.T) {
-	tmp := t.TempDir()
-	database, err := db.NewDB(filepath.Join(tmp, "chunked.sqlite3"), "../../db/migrations")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = database.Close() })
-
-	newSvc := func(limits core.UploadLimitsService) core.ChunkedUploadService {
-		svc, err := NewChunkedUploadService(database, db.New(database), nil, &typeCapturingBlobStorage{}, nil, limits,
-			&config.ChunkedUploadConfig{DefaultChunkSize: 1024, MinChunkSize: 1, MaxChunkSize: 1024, TempDir: filepath.Join(tmp, "chunks")},
-			"http://localhost", zap.NewNop())
-		require.NoError(t, err)
-		return svc
-	}
-	ctx := context.Background()
-	pk := "0000000000000000000000000000000000000000000000000000000000000001"
-
-	t.Run("declared size over the tier cap is refused at session start", func(t *testing.T) {
-		svc := newSvc(newImageOnlyLimits(t, 8, 0))
-		_, err := svc.CreateSession(ctx, &core.CreateSessionRequest{Pubkey: pk, TotalSize: 9})
-		assert.ErrorIs(t, err, core.ErrUploadFileTooLarge)
-	})
-
-	t.Run("assembled bytes of a refused type are not stored", func(t *testing.T) {
-		svc := newSvc(newImageOnlyLimits(t, 1<<20, 0))
-		sess, err := svc.CreateSession(ctx, &core.CreateSessionRequest{Pubkey: pk, TotalSize: int64(len(tierTestText)), MimeType: "image/png"})
-		require.NoError(t, err)
-		_, err = svc.UploadChunk(ctx, sess.Session.ID, 0, tierTestText)
-		require.NoError(t, err)
-		// SQLite binds the progress UPDATE's placeholders out of order (see
-		// TestChunkedUpload_StoredType), so record the chunk directly.
-		_, err = database.Exec(`UPDATE upload_sessions SET chunks_received = 1 WHERE id = ?`, sess.Session.ID)
-		require.NoError(t, err)
-
-		_, err = svc.CompleteUpload(ctx, sess.Session.ID, "")
-		assert.ErrorIs(t, err, core.ErrUploadMimeTypeNotAllowed)
-	})
 }

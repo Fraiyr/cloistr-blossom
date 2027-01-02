@@ -115,9 +115,6 @@ func TestCapabilitiesFeatureFlags(t *testing.T) {
 		Transcoding: config.TranscodingConfig{
 			WorkDir: "/tmp/transcode",
 		},
-		ChunkedUpload: config.ChunkedUploadConfig{
-			Enabled: true,
-		},
 		RateLimiting: config.RateLimitingConfig{
 			Enabled: true,
 		},
@@ -138,7 +135,6 @@ func TestCapabilitiesFeatureFlags(t *testing.T) {
 	assert.True(t, caps.Features.CDN)
 	assert.True(t, caps.Features.IPFS)
 	assert.True(t, caps.Features.Transcoding)
-	assert.True(t, caps.Features.ChunkedUpload)
 	assert.True(t, caps.Features.TusUpload)
 	assert.True(t, caps.Limits.RateLimitEnabled)
 }

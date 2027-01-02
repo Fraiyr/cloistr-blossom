@@ -49,7 +49,6 @@ type FeatureCapabilities struct {
 	SupportedFormats  []string `json:"supported_formats,omitempty"`
 
 	// Protocol features
-	ChunkedUpload     bool `json:"chunked_upload"`     // Chunked/resumable uploads
 	TusUpload         bool `json:"tus_upload"`         // TUS protocol support
 	BatchOperations   bool `json:"batch_operations"`   // Batch upload/download
 	WebSocketNotify   bool `json:"websocket_notify"`   // Real-time notifications
@@ -133,7 +132,6 @@ func buildCapabilities(services core.Services, conf *config.Config, adminPubkey 
 		Thumbnails:        true,
 		Subtitles:         true,
 		SupportedFormats:  conf.AllowedMimeTypes,
-		ChunkedUpload:     conf.ChunkedUpload.Enabled,
 		TusUpload:         true, // TUS always available
 		BatchOperations:   services != nil && services.Batch() != nil,
 		WebSocketNotify:   services != nil && services.Notifications() != nil,

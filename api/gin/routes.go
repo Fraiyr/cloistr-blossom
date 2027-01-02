@@ -311,13 +311,6 @@ func SetupRoutes(
 	// Admin dashboard and API
 	RegisterAdminRoutes(r, services, cdnBaseUrl, adminPubkey, log)
 
-	// Chunked upload endpoints
-	if services.ChunkedUpload() != nil {
-		chunkedHandler := NewChunkedUploadHandler(services.ChunkedUpload(), cdnBaseUrl)
-		RegisterChunkedUploadRoutes(r, chunkedHandler, nostrAuthMiddleware("upload", log))
-		log.Info("chunked upload routes registered")
-	}
-
 	// TUS resumable upload protocol endpoints
 	tusHandler, err := NewTusHandler(
 		services.Blob(),

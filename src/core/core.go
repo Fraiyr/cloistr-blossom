@@ -22,7 +22,6 @@ type Services interface {
 	CDN() CDNService
 	IPFS() IPFSService
 	Torrent() TorrentService
-	ChunkedUpload() ChunkedUploadService
 	Notifications() NotificationService
 	Expiration() ExpirationService
 	GC() GCService

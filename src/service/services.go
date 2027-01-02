@@ -32,7 +32,6 @@ type services struct {
 	cdn           core.CDNService
 	ipfs          core.IPFSService
 	torrent       core.TorrentService
-	chunkedUpload core.ChunkedUploadService
 	notifications core.NotificationService
 	expiration    core.ExpirationService
 	gc            core.GCService
@@ -240,27 +239,6 @@ func New(
 
 	torrentService := NewTorrentService(blobService, storageBackend, appCache, log)
 
-	var chunkedUploadService core.ChunkedUploadService
-	if conf.ChunkedUpload.Enabled {
-		chunkedUploadService, err = NewChunkedUploadService(
-			database,
-			queries,
-			storageBackend,
-			blobService,
-			quotaService,
-			uploadLimitsService,
-			&conf.ChunkedUpload,
-			conf.CdnUrl,
-			log,
-		)
-		if err != nil {
-			log.Fatal("failed to initialize chunked upload service", zap.Error(err))
-		}
-		log.Info("chunked upload service enabled",
-			zap.Int64("default_chunk_size", conf.ChunkedUpload.DefaultChunkSize),
-			zap.String("temp_dir", conf.ChunkedUpload.TempDir))
-	}
-
 	// Initialize notification service for real-time updates
 	notificationService := NewNotificationService(log)
 	log.Info("notification service initialized")
@@ -409,7 +387,6 @@ func New(
 		cdn:           cdnService,
 		ipfs:          ipfsService,
 		torrent:       torrentService,
-		chunkedUpload: chunkedUploadService,
 		notifications: notificationService,
 		expiration:    expirationService,
 		gc:            gcService,
@@ -474,10 +451,6 @@ func (s *services) IPFS() core.IPFSService {
 
 func (s *services) Torrent() core.TorrentService {
 	return s.torrent
-}
-
-func (s *services) ChunkedUpload() core.ChunkedUploadService {
-	return s.chunkedUpload
 }
 
 func (s *services) Notifications() core.NotificationService {
