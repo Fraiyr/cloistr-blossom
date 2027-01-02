@@ -4,6 +4,23 @@ INSERT INTO object_removals (hash, since, token)
 VALUES ($1, $2, $3)
 ON CONFLICT (hash) DO UPDATE SET token = excluded.token;
 
+-- name: NoteRemovedRecord :exec
+-- What the record held, in the transaction that deletes it.
+UPDATE object_removals
+SET uploader_pubkey = $2, uploaded_at = $3, blob_size = $4, blob_type = $5,
+    encryption_mode = $6, encrypted_dek = $7, encryption_nonce = $8, original_size = $9
+WHERE hash = $1;
+
+-- name: GetRemovedRecord :one
+SELECT *
+FROM object_removals
+WHERE hash = $1 AND uploader_pubkey IS NOT NULL;
+
+-- name: CancelObjectRemoval :exec
+-- The record is back: nothing is to be removed any more.
+DELETE FROM object_removals
+WHERE hash = $1;
+
 -- name: GetObjectRemovalToken :one
 SELECT token
 FROM object_removals

@@ -130,7 +130,7 @@ func (m *mockModerationService) GetPendingReportCount(ctx context.Context) (int6
 	return count, nil
 }
 
-func (m *mockModerationService) ReviewReport(ctx context.Context, id int32, status core.ReportStatus, action core.ReportAction, reviewerPubkey string) error {
+func (m *mockModerationService) ReviewReport(ctx context.Context, id int32, seen core.ReportReason, status core.ReportStatus, action core.ReportAction, reviewerPubkey string) error {
 	for _, r := range m.reports {
 		if r.ID == id {
 			r.Status = status
@@ -192,7 +192,7 @@ func (m *mockModerationService) GetBlocklistCount(ctx context.Context) (int64, e
 // ModerationService specific methods
 
 func (m *mockModerationService) ActionReport(ctx context.Context, reportID int32, action core.ReportAction, reviewerPubkey string, _ ...string) (*core.ReportOutcome, error) {
-	return &core.ReportOutcome{}, m.ReviewReport(ctx, reportID, core.ReportStatusActioned, action, reviewerPubkey)
+	return &core.ReportOutcome{}, m.ReviewReport(ctx, reportID, "", core.ReportStatusActioned, action, reviewerPubkey)
 }
 
 func (m *mockModerationService) ReportedBlobOwners(context.Context, int32) ([]string, error) {

@@ -44,6 +44,18 @@ func (q *Queries) DeleteBlobFromHash(ctx context.Context, hash string) (int64, e
 	return result.RowsAffected()
 }
 
+const dropHeldHash = `-- name: DropHeldHash :exec
+DELETE FROM blobs
+WHERE hash = $1 AND pubkey = '' AND type = '' AND size = 0
+`
+
+// Takes back a row inserted only to hold the hash (no type, no size, no owner),
+// in the same transaction.
+func (q *Queries) DropHeldHash(ctx context.Context, hash string) error {
+	_, err := q.db.ExecContext(ctx, dropHeldHash, hash)
+	return err
+}
+
 const getBlobFromHash = `-- name: GetBlobFromHash :one
 SELECT pubkey, hash, type, size, blob, created, encryption_mode, encrypted_dek, encryption_nonce, original_size, ref_count, expires_at, shown_created, shown_type
 FROM blobs

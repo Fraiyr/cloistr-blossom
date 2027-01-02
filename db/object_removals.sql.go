@@ -10,6 +10,17 @@ import (
 	"database/sql"
 )
 
+const cancelObjectRemoval = `-- name: CancelObjectRemoval :exec
+DELETE FROM object_removals
+WHERE hash = $1
+`
+
+// The record is back: nothing is to be removed any more.
+func (q *Queries) CancelObjectRemoval(ctx context.Context, hash string) error {
+	_, err := q.db.ExecContext(ctx, cancelObjectRemoval, hash)
+	return err
+}
+
 const failObjectRemoval = `-- name: FailObjectRemoval :exec
 UPDATE object_removals
 SET attempts = attempts + 1, last_error = $2
@@ -54,6 +65,33 @@ func (q *Queries) GetObjectRemovalToken(ctx context.Context, hash string) (int64
 	var token int64
 	err := row.Scan(&token)
 	return token, err
+}
+
+const getRemovedRecord = `-- name: GetRemovedRecord :one
+SELECT hash, since, token, attempts, last_error, uploader_pubkey, uploaded_at, blob_size, blob_type, encryption_mode, encrypted_dek, encryption_nonce, original_size
+FROM object_removals
+WHERE hash = $1 AND uploader_pubkey IS NOT NULL
+`
+
+func (q *Queries) GetRemovedRecord(ctx context.Context, hash string) (ObjectRemoval, error) {
+	row := q.db.QueryRowContext(ctx, getRemovedRecord, hash)
+	var i ObjectRemoval
+	err := row.Scan(
+		&i.Hash,
+		&i.Since,
+		&i.Token,
+		&i.Attempts,
+		&i.LastError,
+		&i.UploaderPubkey,
+		&i.UploadedAt,
+		&i.BlobSize,
+		&i.BlobType,
+		&i.EncryptionMode,
+		&i.EncryptedDek,
+		&i.EncryptionNonce,
+		&i.OriginalSize,
+	)
+	return i, err
 }
 
 const listBlobHashes = `-- name: ListBlobHashes :many
@@ -166,6 +204,41 @@ type NoteObjectRemovalParams struct {
 // since stays that of the first try; token is always the newest.
 func (q *Queries) NoteObjectRemoval(ctx context.Context, arg NoteObjectRemovalParams) error {
 	_, err := q.db.ExecContext(ctx, noteObjectRemoval, arg.Hash, arg.Since, arg.Token)
+	return err
+}
+
+const noteRemovedRecord = `-- name: NoteRemovedRecord :exec
+UPDATE object_removals
+SET uploader_pubkey = $2, uploaded_at = $3, blob_size = $4, blob_type = $5,
+    encryption_mode = $6, encrypted_dek = $7, encryption_nonce = $8, original_size = $9
+WHERE hash = $1
+`
+
+type NoteRemovedRecordParams struct {
+	Hash            string
+	UploaderPubkey  sql.NullString
+	UploadedAt      sql.NullInt64
+	BlobSize        sql.NullInt64
+	BlobType        sql.NullString
+	EncryptionMode  sql.NullString
+	EncryptedDek    sql.NullString
+	EncryptionNonce sql.NullString
+	OriginalSize    sql.NullInt64
+}
+
+// What the record held, in the transaction that deletes it.
+func (q *Queries) NoteRemovedRecord(ctx context.Context, arg NoteRemovedRecordParams) error {
+	_, err := q.db.ExecContext(ctx, noteRemovedRecord,
+		arg.Hash,
+		arg.UploaderPubkey,
+		arg.UploadedAt,
+		arg.BlobSize,
+		arg.BlobType,
+		arg.EncryptionMode,
+		arg.EncryptedDek,
+		arg.EncryptionNonce,
+		arg.OriginalSize,
+	)
 	return err
 }
 

@@ -199,10 +199,10 @@ func requireDeletesWaitForTheReport(t *testing.T, database *sql.DB, queries *db.
 	// A second report keeps it when the first is dismissed.
 	second, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
 	require.NoError(t, err)
-	require.NoError(t, mod.ReviewReport(ctx, report.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+	require.NoError(t, mod.ReviewReport(ctx, report.ID, "", core.ReportStatusDismissed, core.ReportActionNone, "m"))
 	requireEvidenceIntact(t, database, store, 2)
 	// Dismissed: Alice's delete is carried out now, Bob keeps his file.
-	require.NoError(t, mod.ReviewReport(ctx, second.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+	require.NoError(t, mod.ReviewReport(ctx, second.ID, "", core.ReportStatusDismissed, core.ReportActionNone, "m"))
 	requireEvidenceIntact(t, database, store, 1)
 	require.True(t, served())
 	_, err = blobs.DeleteReference(ctx, rmBob, rmHash)
@@ -271,9 +271,9 @@ func TestReportedFile_HiddenWhileUndecidedIfConfigured(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, mod.MarkReportCSAM(ctx, other.ID))
 		require.Equal(t, !hide, visible())
-		require.NoError(t, mod.ReviewReport(ctx, first.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+		require.NoError(t, mod.ReviewReport(ctx, first.ID, "", core.ReportStatusDismissed, core.ReportActionNone, "m"))
 		require.Equal(t, !hide, visible(), "another report is still open")
-		require.NoError(t, mod.ReviewReport(ctx, other.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+		require.NoError(t, mod.ReviewReport(ctx, other.ID, "", core.ReportStatusDismissed, core.ReportActionNone, "m"))
 		require.True(t, visible())
 	}
 }
@@ -425,7 +425,7 @@ func TestOwnerDeletions_AreNotedForTheReport(t *testing.T) {
 	require.NotZero(t, byKey[rmBob].DeletedAt)
 	require.Zero(t, byKey[rmBob].TakenBackAt)
 
-	require.NoError(t, mod.ReviewReport(ctx, report.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+	require.NoError(t, mod.ReviewReport(ctx, report.ID, "", core.ReportStatusDismissed, core.ReportActionNone, "m"))
 	require.Zero(t, countRows(t, database, "taken_back_deletions"), "a dismissed report leaves no trace of the owner")
 }
 
@@ -445,7 +445,7 @@ func TestCleanUp_SparesAnOwnerlessFileWithAnUndecidedReport(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, res.Deleted)
 	requireEvidenceIntact(t, database, store, 0)
-	require.NoError(t, mod.ReviewReport(ctx, report.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+	require.NoError(t, mod.ReviewReport(ctx, report.ID, "", core.ReportStatusDismissed, core.ReportActionNone, "m"))
 	res, err = gc.deleteOwnerless(ctx, 10)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, res.Deleted)

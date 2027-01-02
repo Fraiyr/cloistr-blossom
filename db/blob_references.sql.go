@@ -300,6 +300,30 @@ func (q *Queries) HideReportedBlobReferences(ctx context.Context, arg HideReport
 	return items, nil
 }
 
+const insertHiddenReference = `-- name: InsertHiddenReference :exec
+INSERT INTO blob_references (pubkey, hash, created, deleted_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (pubkey, hash) DO NOTHING
+`
+
+type InsertHiddenReferenceParams struct {
+	Pubkey    string
+	Hash      string
+	Created   int64
+	DeletedAt sql.NullInt64
+}
+
+// An owner who had already deleted the file when a report about it came.
+func (q *Queries) InsertHiddenReference(ctx context.Context, arg InsertHiddenReferenceParams) error {
+	_, err := q.db.ExecContext(ctx, insertHiddenReference,
+		arg.Pubkey,
+		arg.Hash,
+		arg.Created,
+		arg.DeletedAt,
+	)
+	return err
+}
+
 const listAllBlobOwners = `-- name: ListAllBlobOwners :many
 SELECT pubkey
 FROM blob_references

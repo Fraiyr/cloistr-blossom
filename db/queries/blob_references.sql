@@ -61,6 +61,12 @@ WHERE blob_references.pubkey = $1 AND blob_references.hash = $2 AND deleted_at I
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = blob_references.hash AND rb.reason = 'csam'
   );
 
+-- name: InsertHiddenReference :exec
+-- An owner who had already deleted the file when a report about it came.
+INSERT INTO blob_references (pubkey, hash, created, deleted_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (pubkey, hash) DO NOTHING;
+
 -- name: HideReportedBlobReferences :many
 -- The same for every owner at once, for expiry. Changes nothing unless such a
 -- report is open.

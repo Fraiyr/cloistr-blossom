@@ -55,6 +55,8 @@ type AdminReport struct {
 // ReportActionRequest is the request body for taking action on a report.
 type ReportActionRequest struct {
 	Action string `json:"action" binding:"required"` // "removed", "user_banned", "dismissed"
+	// Reason is the category the moderator saw when deciding.
+	Reason string `json:"reason" binding:"required"`
 	// Ban names the owners to block, for the action user_banned.
 	Ban []string `json:"ban,omitempty"`
 }
@@ -523,13 +525,13 @@ func adminDashboardHTML(stats AdminStats) string {
                     last.appendChild(b);
                 };
                 const csam = r.reason === 'csam';
-                button(csam ? 'Hide and preserve' : 'Remove', 'btn-danger', () => actOnReport(r.id, 'removed',
+                button(csam ? 'Hide and preserve' : 'Remove', 'btn-danger', () => actOnReport(r, 'removed',
                     csam ? 'Hide this file from everyone and keep every copy? This cannot be undone here.' : 'Delete this file for everyone?'));
-                button(csam ? 'Hide, preserve and ban' : 'Remove and ban', 'btn-danger', () => banOnReport(r.id, csam));
+                button(csam ? 'Hide, preserve and ban' : 'Remove and ban', 'btn-danger', () => banOnReport(r, csam));
                 if (!csam) {
                     button('Change to csam', 'btn-primary', () => sendReport(r.id, '', 'PATCH', { reason: 'csam' }));
                 }
-                button('Dismiss', 'btn-primary', () => actOnReport(r.id, 'dismissed', 'Dismiss this report?'));
+                button('Dismiss', 'btn-primary', () => actOnReport(r, 'dismissed', 'Dismiss this report?'));
             });
             return table;
         }
@@ -558,7 +560,9 @@ func adminDashboardHTML(stats AdminStats) string {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(body)
             });
-            if (!resp.ok) {
+            if (resp.status === 409) {
+                alert('Nothing was done: this report has changed since the page was loaded. Look at it again.');
+            } else if (!resp.ok) {
                 alert('That did not work (HTTP ' + resp.status + '). The report is unchanged or only partly handled; try again.');
             } else {
                 const done = await resp.json();
@@ -568,8 +572,8 @@ func adminDashboardHTML(stats AdminStats) string {
         }
 
         // Several keys can own the same file. Each one is confirmed by itself.
-        async function banOnReport(id, csam) {
-            const resp = await fetch('/admin/api/reports/' + id + '/owners');
+        async function banOnReport(r, csam) {
+            const resp = await fetch('/admin/api/reports/' + r.id + '/owners');
             if (!resp.ok) {
                 alert('Could not load the owners (HTTP ' + resp.status + '). Nothing was done.');
                 return;
@@ -582,11 +586,12 @@ func adminDashboardHTML(stats AdminStats) string {
             }
             const file = csam ? 'Hide the file from everyone and keep every copy' : 'Delete the file for everyone';
             const who = ban.length ? 'ban ' + ban.length + ' of ' + owners.length + ' owner(s)' : 'ban nobody, because no owner is known';
-            if (confirm(file + ', and ' + who + '?')) sendReport(id, '/action', 'POST', { action: 'user_banned', ban: ban });
+            if (confirm(file + ', and ' + who + '?')) sendReport(r.id, '/action', 'POST', { action: 'user_banned', ban: ban, reason: r.reason });
         }
 
-        function actOnReport(id, action, question) {
-            if (confirm(question)) sendReport(id, '/action', 'POST', { action: action });
+        // The category goes with it: the server refuses when it has changed since.
+        function actOnReport(r, action, question) {
+            if (confirm(question)) sendReport(r.id, '/action', 'POST', { action: action, reason: r.reason });
         }
 
         // Initialize
@@ -625,7 +630,7 @@ func abortOnReportError(ctx *gin.Context, err error) {
 	switch {
 	case errors.Is(err, core.ErrReportNotFound):
 		clerrors.NotFound(clerrors.CodeResourceNotFound, core.ErrReportNotFound.Error()).Abort(ctx)
-	case errors.Is(err, core.ErrReportPreserved), errors.Is(err, core.ErrReportNotPending):
+	case errors.Is(err, core.ErrReportPreserved), errors.Is(err, core.ErrReportNotPending), errors.Is(err, core.ErrReportChanged):
 		clerrors.Conflict(clerrors.CodeResourceConflict, err.Error()).Abort(ctx)
 	case errors.Is(err, core.ErrBanNeedsKeys), errors.Is(err, core.ErrNotAnOwner):
 		clerrors.BadRequest(clerrors.CodeInvalidInput, err.Error()).Abort(ctx)
@@ -639,7 +644,7 @@ func outcomeMessage(action core.ReportAction, o *core.ReportOutcome) string {
 	var msg string
 	switch {
 	case o.Preserved && o.FileGone:
-		msg = "The file had already been deleted, so there was nothing left to keep here. Ask for a storage hold now: deleted files stay there for 14 days. It cannot be uploaded again."
+		msg = "The file had already been deleted, so there was nothing left to keep here. Ask for a storage hold now: deleted files stay there for 14 days. If the server had encrypted the file and it was deleted before the report, that old copy can probably not be opened: its key went with the file. It cannot be uploaded again."
 	case o.Preserved:
 		msg = "The file is hidden from everyone and every copy is kept."
 	case o.FileGone:
@@ -810,6 +815,7 @@ func actionReport(services core.Services) gin.HandlerFunc {
 			if err := services.Moderation().ReviewReport(
 				ctx.Request.Context(),
 				int32(id),
+				core.ReportReason(req.Reason),
 				core.ReportStatusDismissed,
 				core.ReportActionNone,
 				adminPubkey,
@@ -821,6 +827,16 @@ func actionReport(services core.Services) gin.HandlerFunc {
 			return
 		default:
 			clerrors.BadRequest(clerrors.CodeInvalidInput, "invalid action").Abort(ctx)
+			return
+		}
+
+		// A move to csam after this check is caught by ActionReport itself.
+		report, err := services.Moderation().GetReport(ctx.Request.Context(), int32(id))
+		if err == nil && string(report.Reason) != req.Reason {
+			err = core.ErrReportChanged
+		}
+		if err != nil {
+			abortOnReportError(ctx, err)
 			return
 		}
 

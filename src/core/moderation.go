@@ -22,6 +22,9 @@ var (
 	// ErrBlobPreserved is returned when something would delete a file that is
 	// held as evidence. Only operators see it; clients are told "not found".
 	ErrBlobPreserved = errors.New("blob is evidence in a report and cannot be deleted")
+	// ErrReportChanged is returned when a report has another category than the
+	// one a decision about it was made for.
+	ErrReportChanged = errors.New("this report has changed, look at it again")
 	// ErrReportPreserved is returned when a preserved report would be changed.
 	ErrReportPreserved = errors.New("report is preserved and cannot be changed")
 	// ErrBanNeedsKeys is returned when a ban does not name whom to ban.
@@ -165,8 +168,11 @@ type ReportService interface {
 	GetPendingReportCount(ctx context.Context) (int64, error)
 
 	// ReviewReport marks a report as reviewed with an action.
+	// seen is the category the decision was made for: when the report has
+	// another by now it returns ErrReportChanged and changes nothing. Empty for
+	// a decision that holds for every category.
 	// It returns ErrReportPreserved for a preserved report.
-	ReviewReport(ctx context.Context, id int32, status ReportStatus, action ReportAction, reviewerPubkey string) error
+	ReviewReport(ctx context.Context, id int32, seen ReportReason, status ReportStatus, action ReportAction, reviewerPubkey string) error
 
 	// MarkReportCSAM moves a pending report into the csam category, so that
 	// acting on it preserves the file. There is no way back to a category

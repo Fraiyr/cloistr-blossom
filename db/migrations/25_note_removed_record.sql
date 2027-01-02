@@ -1,0 +1,22 @@
+-- +migrate Up
+-- What the record of a file held, kept with the removal of its bytes and gone
+-- with it. A report that comes while the bytes are still there needs it: who
+-- uploaded the file, and the key that opens it.
+ALTER TABLE object_removals ADD COLUMN uploader_pubkey TEXT;
+ALTER TABLE object_removals ADD COLUMN uploaded_at INTEGER;
+ALTER TABLE object_removals ADD COLUMN blob_size INTEGER;
+ALTER TABLE object_removals ADD COLUMN blob_type TEXT;
+ALTER TABLE object_removals ADD COLUMN encryption_mode TEXT;
+ALTER TABLE object_removals ADD COLUMN encrypted_dek TEXT;
+ALTER TABLE object_removals ADD COLUMN encryption_nonce TEXT;
+ALTER TABLE object_removals ADD COLUMN original_size INTEGER;
+
+-- +migrate Down
+ALTER TABLE object_removals DROP COLUMN original_size;
+ALTER TABLE object_removals DROP COLUMN encryption_nonce;
+ALTER TABLE object_removals DROP COLUMN encrypted_dek;
+ALTER TABLE object_removals DROP COLUMN encryption_mode;
+ALTER TABLE object_removals DROP COLUMN blob_type;
+ALTER TABLE object_removals DROP COLUMN blob_size;
+ALTER TABLE object_removals DROP COLUMN uploaded_at;
+ALTER TABLE object_removals DROP COLUMN uploader_pubkey;

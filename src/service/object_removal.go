@@ -29,11 +29,15 @@ func deleteRecord(ctx context.Context, database *sql.DB, queries *db.Queries, ha
 	}
 	defer tx.Rollback()
 	q := queries.WithTx(tx)
+	record, err := recordOf(ctx, q, hash)
+	if err != nil {
+		return false, err
+	}
 	deleted, err := del(q)
 	if err != nil || !deleted {
 		return false, err
 	}
-	if err := noteRemoval(ctx, q, hash); err != nil {
+	if err := noteRemoval(ctx, q, hash, record); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -42,10 +46,41 @@ func deleteRecord(ctx context.Context, database *sql.DB, queries *db.Queries, ha
 	return true, nil
 }
 
-func noteRemoval(ctx context.Context, q *db.Queries, hash string) error {
+// recordOf reads the record of a file that is about to be deleted; nil when it
+// has none.
+func recordOf(ctx context.Context, q *db.Queries, hash string) (*db.GetStoredBlobMetaRow, error) {
+	record, err := q.GetStoredBlobMeta(ctx, hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read record: %w", err)
+	}
+	return &record, nil
+}
+
+// noteRemoval puts the file on the list of removals. record is what its record
+// held, nil when it is not known; it goes with the removal (see withReportLock).
+func noteRemoval(ctx context.Context, q *db.Queries, hash string, record *db.GetStoredBlobMetaRow) error {
 	now := time.Now()
 	if err := q.NoteObjectRemoval(ctx, db.NoteObjectRemovalParams{Hash: hash, Since: now.Unix(), Token: now.UnixNano()}); err != nil {
 		return fmt.Errorf("note object removal: %w", err)
+	}
+	if record == nil {
+		return nil
+	}
+	if err := q.NoteRemovedRecord(ctx, db.NoteRemovedRecordParams{
+		Hash:            hash,
+		UploaderPubkey:  sql.NullString{String: record.Pubkey, Valid: true},
+		UploadedAt:      sql.NullInt64{Int64: record.Created, Valid: true},
+		BlobSize:        sql.NullInt64{Int64: record.Size, Valid: true},
+		BlobType:        sql.NullString{String: record.Type, Valid: true},
+		EncryptionMode:  sql.NullString{String: record.EncryptionMode, Valid: true},
+		EncryptedDek:    record.EncryptedDek,
+		EncryptionNonce: record.EncryptionNonce,
+		OriginalSize:    record.OriginalSize,
+	}); err != nil {
+		return fmt.Errorf("note removed record: %w", err)
 	}
 	return nil
 }
@@ -78,7 +113,7 @@ func removeObject(ctx context.Context, database *sql.DB, queries *db.Queries, st
 	kept, err := takeAway(ctx, database, queries, store, hash, overdue)
 	if err != nil {
 		if !listed { // a failed save has no record whose delete listed it
-			if noteErr := noteRemoval(ctx, queries, hash); noteErr != nil {
+			if noteErr := noteRemoval(ctx, queries, hash, nil); noteErr != nil {
 				return errors.Join(err, noteErr)
 			}
 		}
@@ -168,7 +203,7 @@ func (r *blobService) leftBehind(ctx context.Context, hash string) error {
 	if _, err := r.queries.GetStoredBlobMeta(ctx, hash); !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	return noteRemoval(ctx, r.queries, hash)
+	return noteRemoval(ctx, r.queries, hash, nil)
 }
 
 // RefreshObjectRemovalMetrics sets the figures the alert on unfinished deletes

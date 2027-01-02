@@ -287,5 +287,13 @@ CREATE TABLE IF NOT EXISTS object_removals (
     since      BIGINT NOT NULL,
     token      BIGINT NOT NULL,
     attempts   BIGINT NOT NULL DEFAULT 0,
-    last_error TEXT
+    last_error TEXT,
+    uploader_pubkey TEXT,
+    uploaded_at BIGINT,
+    blob_size BIGINT,
+    blob_type TEXT,
+    encryption_mode TEXT,
+    encrypted_dek TEXT,
+    encryption_nonce TEXT,
+    original_size BIGINT
 );
