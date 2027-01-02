@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/gif"
@@ -28,8 +29,9 @@ var resizeWait = 5 * time.Second
 // decoded (with its camera rotation applied), scaled down to fit ResizeTo
 // pixels a side and written as PNG. Re-encoding is also what strips the
 // metadata: location, camera, comments. Only a small animated image that
-// already fits is kept as it is, so that animated emoji keep moving; a larger
-// animated one becomes its first frame.
+// already fits keeps its frames as they are, so that animated emoji keep
+// moving, and its metadata is cut out (stripAnimated); a larger animated GIF
+// becomes its first frame.
 //
 // Decoding runs in a pool of its own (resizeSlots), because a picture that
 // passed every header check can still cost up to MaxPixels of memory to
@@ -54,7 +56,11 @@ func (s *mediaMirrorService) shrink(ctx context.Context, data []byte, mime strin
 	fits := cfg.Width <= s.config.ResizeTo && cfg.Height <= s.config.ResizeTo
 	animated := isAnimated(data, mime)
 	if animated && fits && len(data) <= passThroughBytes {
-		return data, mime, nil
+		clean, ok := stripAnimated(data, mime)
+		if !ok {
+			return nil, "", core.NewMirrorError(core.MirrorStatusRefused, core.MirrorReasonNotAnImage, "animated image with broken blocks")
+		}
+		return clean, mime, nil
 	}
 	if animated && mime == "image/webp" {
 		// No decoder here reads animated WebP, so its first frame cannot be
@@ -74,8 +80,7 @@ func (s *mediaMirrorService) shrink(ctx context.Context, data []byte, mime strin
 		return nil, "", core.NewMirrorError(core.MirrorStatusUnreachable, core.MirrorReasonBusy, ctx.Err().Error())
 	}
 
-	// imaging.Decode reads only the first frame of a GIF.
-	img, err := imaging.Decode(bytes.NewReader(data), imaging.AutoOrientation(true))
+	img, err := decodeSafely(data)
 	if err != nil {
 		return nil, "", core.NewMirrorError(core.MirrorStatusRefused, core.MirrorReasonNotAnImage, err.Error())
 	}
@@ -83,9 +88,26 @@ func (s *mediaMirrorService) shrink(ctx context.Context, data []byte, mime strin
 	var out bytes.Buffer
 	enc := png.Encoder{CompressionLevel: png.BestCompression}
 	if err := enc.Encode(&out, img); err != nil {
-		return nil, "", core.NewMirrorError(core.MirrorStatusRefused, core.MirrorReasonStorage, err.Error())
+		return nil, "", core.NewMirrorError(core.MirrorStatusUnreachable, core.MirrorReasonStorage, err.Error())
 	}
 	return out.Bytes(), "image/png", nil
+}
+
+// decodePicture is the decoder, replaceable in tests. It reads only the first
+// frame of a GIF.
+var decodePicture = func(data []byte) (image.Image, error) {
+	return imaging.Decode(bytes.NewReader(data), imaging.AutoOrientation(true))
+}
+
+// decodeSafely turns a panic in a decoder into an error: the picture is refused
+// like any other broken one, and remembered, so it is not tried again and again.
+func decodeSafely(data []byte) (img image.Image, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			img, err = nil, errors.New("the decoder panicked")
+		}
+	}()
+	return decodePicture(data)
 }
 
 // isAnimated reports whether a GIF has more than one frame, or a WebP carries

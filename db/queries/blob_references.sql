@@ -84,11 +84,14 @@ ORDER BY created;
 -- name: ListHeldDeletions :many
 -- Deletes that waited for a report and may now be carried out: nobody has the
 -- report open any more. $1 is 0 unless the operator has set a limit in days
--- for undecided reports; then deletes older than it are carried out as well.
+-- for undecided reports; then deletes older than it are carried out as well,
+-- once the NEWEST undecided report is older than it too: a report that came
+-- long after the delete has had no time to be looked at.
 SELECT br.pubkey, br.hash
 FROM blob_references br
 WHERE br.deleted_at IS NOT NULL
-  AND (br.deleted_at <= $1 OR NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = br.hash AND r.reason = 'csam' AND r.status = 'pending'))
+  AND ((br.deleted_at <= $1 AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = br.hash AND r.reason = 'csam' AND r.status = 'pending' AND r.created_at > $1))
+       OR NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = br.hash AND r.reason = 'csam' AND r.status = 'pending'))
   AND NOT EXISTS (
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = br.hash AND rb.reason = 'csam'
   )
@@ -101,7 +104,8 @@ LIMIT $2;
 DELETE FROM blob_references
 WHERE blob_references.pubkey = $1 AND blob_references.hash = $2
   AND deleted_at IS NOT NULL
-  AND (deleted_at <= $3 OR NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = blob_references.hash AND r.reason = 'csam' AND r.status = 'pending'))
+  AND ((blob_references.deleted_at <= $3 AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = blob_references.hash AND r.reason = 'csam' AND r.status = 'pending' AND r.created_at > $3))
+       OR NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = blob_references.hash AND r.reason = 'csam' AND r.status = 'pending'))
   AND NOT EXISTS (
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = blob_references.hash AND rb.reason = 'csam'
   );

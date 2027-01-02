@@ -92,6 +92,9 @@ type mediaMirrorService struct {
 	stopOnce sync.Once
 }
 
+// errHostBudget ends a redirect whose target has had its share of this minute.
+var errHostBudget = errors.New("fetch limit reached")
+
 // supportedMirrorTypes are the only types the mirror can serve: raster images
 // whose headers image.DecodeConfig can read for the dimension check. SVG is
 // deliberately absent. It is a document that can carry script and remote
@@ -166,6 +169,19 @@ func NewMediaMirrorService(
 	})
 	if err != nil {
 		return nil, fmt.Errorf("media mirror fetch client: %w", err)
+	}
+	// Each address a redirect leads to is a fetch from that host and counts as
+	// one; otherwise many addresses that all redirect to one host would send it
+	// more than its share.
+	follow := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := follow(req, via); err != nil {
+			return err
+		}
+		if !s.takeFetchBudget(strings.ToLower(req.URL.Hostname())) {
+			return errHostBudget
+		}
+		return nil
 	}
 	s.client = client
 
@@ -431,13 +447,17 @@ func (s *mediaMirrorService) fetchOnce(ctx context.Context, key, canonical strin
 	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.config.FetchTimeout)
 	defer cancel()
 
+	// Deferred, and with an error set beforehand: should the work panic, those
+	// waiting get that error instead of waiting for ever, and the next request
+	// starts anew.
+	f.err = core.NewMirrorError(core.MirrorStatusUnreachable, core.MirrorReasonStorage, "")
+	defer func() {
+		s.inflightMu.Lock()
+		delete(s.inflight, key)
+		s.inflightMu.Unlock()
+		close(f.done)
+	}()
 	f.result, f.err = s.fetchAndStore(fetchCtx, key, canonical)
-	close(f.done)
-
-	s.inflightMu.Lock()
-	delete(s.inflight, key)
-	s.inflightMu.Unlock()
-
 	return f.result, f.err
 }
 
@@ -492,6 +512,13 @@ func (s *mediaMirrorService) fetchAndStore(ctx context.Context, key, canonical s
 		if !ok {
 			me = core.NewMirrorError(core.MirrorStatusUnreachable, core.MirrorReasonTransport, mirrorErr.Error())
 		}
+		if ourOwnFailure(me) {
+			// Says nothing about the picture, so nothing is remembered: the
+			// next request tries again.
+			metrics.MirrorRequests.WithLabelValues(me.Reason).Inc()
+			s.log.Warn("media mirror: no room or storage failed", zap.String("reason", me.Reason), zap.String("detail", me.Detail))
+			return nil, core.NewMirrorError(me.Status, me.Reason, "")
+		}
 		record.Status = string(me.Status)
 		record.Reason = sql.NullString{String: me.Reason, Valid: me.Reason != ""}
 		if err := s.queries.UpsertMirroredMedia(ctx, record); err != nil {
@@ -522,6 +549,13 @@ func (s *mediaMirrorService) fetchAndStore(ctx context.Context, key, canonical s
 	metrics.MirrorBytes.Add(float64(media.Size))
 	s.evictIfOverCap(ctx)
 	return media, nil
+}
+
+// ourOwnFailure tells a failure of this server (no room, its storage or database
+// not answering) from a verdict on the picture or the host it is on.
+func ourOwnFailure(me *core.MirrorError) bool {
+	return me.Status == core.MirrorStatusUnreachable &&
+		(me.Reason == core.MirrorReasonBusy || me.Reason == core.MirrorReasonStorage)
 }
 
 // evictIfOverCap runs an eviction pass straight away when a new entry has
@@ -568,6 +602,8 @@ func (s *mediaMirrorService) doFetch(ctx context.Context, canonical string) (*co
 			// Not "unreachable": we reached a decision and refused. Recording
 			// it as unreachable would retry an SSRF attempt every 15 minutes.
 			return nil, core.NewMirrorError(core.MirrorStatusRefused, core.MirrorReasonBlockedAddress, err.Error())
+		case errors.Is(err, errHostBudget):
+			return nil, core.NewMirrorError(core.MirrorStatusUnreachable, core.MirrorReasonBusy, "limit for a host it redirects to")
 		case safefetch.IsTooManyRedirects(err):
 			return nil, core.NewMirrorError(core.MirrorStatusRefused, core.MirrorReasonTooManyRedirects, err.Error())
 		default:
@@ -671,8 +707,11 @@ func (s *mediaMirrorService) doFetch(ctx context.Context, canonical string) (*co
 		time.Now().Unix(),
 		core.EncryptionModeNone,
 	)
+	if errors.Is(err, core.ErrHashRemoved) {
+		return nil, core.NewMirrorError(core.MirrorStatusRefused, core.MirrorReasonStorage, "removed file")
+	}
 	if err != nil {
-		return nil, core.NewMirrorError(core.MirrorStatusRefused, core.MirrorReasonStorage, err.Error())
+		return nil, core.NewMirrorError(core.MirrorStatusUnreachable, core.MirrorReasonStorage, err.Error())
 	}
 
 	return &core.MirroredMedia{

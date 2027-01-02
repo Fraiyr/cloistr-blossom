@@ -43,8 +43,9 @@ const (
 	MirrorReasonHTTPStatus       = "http_status"
 	MirrorReasonTransport        = "transport"
 	MirrorReasonStorage          = "storage"
-	// MirrorReasonBusy means the server-wide fetch cap was reached. It is
-	// never cached: the same link will work once the minute rolls over.
+	// MirrorReasonBusy means the server had no room: a fetch cap was reached or
+	// no resize slot came free. It is never cached: the same link works once
+	// there is room again.
 	MirrorReasonBusy = "busy"
 )
 

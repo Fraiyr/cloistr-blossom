@@ -256,6 +256,44 @@ func TestHeldDeletion_OperatorLimit(t *testing.T) {
 	}
 }
 
+// The limit counts from the newest undecided report: one that came a day before
+// the old ones are due has its own full time.
+func TestHeldDeletion_LimitCountsFromTheNewestReport(t *testing.T) {
+	database, queries, store, blobs := removalEnv(t)
+	blobs.(*blobService).setUndecidedReportLimit(24 * time.Hour)
+	ctx := context.Background()
+	_, err := saveRm(ctx, blobs, rmAlice)
+	require.NoError(t, err)
+	mod, err := NewModerationService(queries, blobs, nil, zap.NewNop())
+	require.NoError(t, err)
+	_, err = mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "old")
+	require.NoError(t, err)
+	_, err = blobs.DeleteReference(ctx, rmAlice, rmHash)
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE reports SET created_at = created_at - 200000`)
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE blob_references SET deleted_at = deleted_at - 200000`)
+	require.NoError(t, err)
+	_, err = mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "new")
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE reports SET created_at = created_at - 3600 WHERE details = 'new'`)
+	require.NoError(t, err)
+
+	n, err := blobs.CarryOutHeldDeletions(ctx)
+	require.NoError(t, err)
+	require.Zero(t, n)
+	held, err := store.Exists(ctx, rmHash)
+	require.NoError(t, err)
+	require.True(t, held, "the new report is an hour old")
+
+	_, err = database.Exec(`UPDATE reports SET created_at = created_at - 90000 WHERE details = 'new'`)
+	require.NoError(t, err)
+	n, err = blobs.CarryOutHeldDeletions(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	requireNothingLeft(t, database, store, blobs)
+}
+
 // The switch for the operator: hidden from the report on, shown again when it
 // is dismissed.
 func TestReportedFile_HiddenWhileUndecidedIfConfigured(t *testing.T) {
