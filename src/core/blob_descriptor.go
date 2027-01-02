@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"io"
 )
 
 var (
@@ -108,6 +109,14 @@ type BlobStorage interface {
 	) (*Blob, error)
 	Exists(ctx context.Context, sha256 string) (bool, error)
 	GetFromHash(ctx context.Context, sha256 string) (*Blob, error)
+	// Peek returns at most n bytes from the start of a served file, without
+	// reading all of it where the store allows (to tell its type).
+	Peek(ctx context.Context, sha256 string, n int) ([]byte, error)
+	// OpenStream opens a served file for streaming from the object store,
+	// without reading it whole. It answers ErrNotStreamable (or any other
+	// error) when the file must be read whole instead: encrypted by this
+	// server, held only in the database, or a store without ranges.
+	OpenStream(ctx context.Context, sha256 string) (*BlobStream, error)
 	// GetDescriptor returns a blob's metadata without loading its content;
 	// the returned Blob has a nil Blob field.
 	GetDescriptor(ctx context.Context, sha256 string) (*Blob, error)
@@ -168,3 +177,14 @@ type BlobStorage interface {
 	// ListReferenceOwners returns every pubkey holding a reference to a blob.
 	ListReferenceOwners(ctx context.Context, sha256 string) ([]string, error)
 }
+
+// BlobStream is a served file opened for streaming. Content reads from the
+// object store on demand and supports Seek (for Range requests); the caller
+// closes it.
+type BlobStream struct {
+	Blob    *Blob // the record, without content
+	Content io.ReadSeekCloser
+}
+
+// ErrNotStreamable: the file must be read whole (see OpenStream).
+var ErrNotStreamable = errors.New("file cannot be streamed")

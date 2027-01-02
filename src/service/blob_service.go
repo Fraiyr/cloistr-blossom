@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/membudget"
 	"io"
 	"strings"
 	"time"
@@ -433,6 +434,86 @@ func (r *blobService) descriptorFromMeta(meta db.GetBlobMetaFromHashRow) *core.B
 	return blob
 }
 
+// Peek reads at most n bytes from the start of a served file. A plain file
+// in the object store is read only that far; a file this server encrypted, or
+// one held only in the database, is read whole under the memory budget.
+func (r *blobService) Peek(ctx context.Context, sha256 string, n int) ([]byte, error) {
+	desc, err := r.GetDescriptor(ctx, sha256)
+	if err != nil {
+		return nil, err
+	}
+	if r.storage != nil && desc.EncryptionMode != core.EncryptionModeServer {
+		reader, err := r.storage.Get(ctx, sha256)
+		if err == nil {
+			defer reader.Close()
+			buf := make([]byte, n)
+			got, err := io.ReadFull(reader, buf)
+			if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+				return nil, err
+			}
+			return buf[:got], nil
+		}
+		if !errors.Is(err, storage.ErrBlobNotFound) {
+			return nil, err
+		}
+	}
+	release, ok := membudget.ReserveFile(desc.Size)
+	if !ok {
+		return nil, membudget.ErrBusy
+	}
+	defer release()
+	full, err := r.GetFromHash(ctx, sha256)
+	if err != nil {
+		return nil, err
+	}
+	if len(full.Blob) > n {
+		return full.Blob[:n], nil
+	}
+	return full.Blob, nil
+}
+
+// OpenStream opens a served file for streaming from the object store. The
+// record decides, exactly as for GetFromHash, whether the file is served at
+// all. A file this server encrypted must be decrypted whole; a file whose
+// object is missing (held only in the database) or whose object size does
+// not match the record goes the whole-file way, which knows what to do.
+func (r *blobService) OpenStream(ctx context.Context, sha256 string) (*core.BlobStream, error) {
+	rg, ok := r.storage.(storage.RangeGetter)
+	if r.storage == nil || !ok {
+		return nil, core.ErrNotStreamable
+	}
+	desc, err := r.GetDescriptor(ctx, sha256)
+	if err != nil {
+		return nil, err
+	}
+	if desc.EncryptionMode == core.EncryptionModeServer || desc.Size <= 0 {
+		return nil, core.ErrNotStreamable
+	}
+	size, err := r.storage.Size(ctx, sha256)
+	if err != nil || size != desc.Size {
+		return nil, core.ErrNotStreamable
+	}
+	content := &loggedContent{ReadSeekCloser: storage.NewRangeReadSeeker(ctx, rg, sha256, size), ctx: ctx, log: r.log, hash: sha256}
+	return &core.BlobStream{Blob: desc, Content: content}, nil
+}
+
+// loggedContent logs a read the object store failed; a reader who went away
+// is not one.
+type loggedContent struct {
+	io.ReadSeekCloser
+	ctx  context.Context
+	log  *zap.Logger
+	hash string
+}
+
+func (c *loggedContent) Read(p []byte) (int, error) {
+	n, err := c.ReadSeekCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && c.ctx.Err() == nil {
+		c.log.Error("reading a file from object storage failed during a download", zap.String("hash", c.hash), zap.Error(err))
+	}
+	return n, err
+}
+
 func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blob, error) {
 	dbBlob, err := r.queries.GetBlobFromHash(ctx, sha256)
 	if err != nil {
@@ -458,6 +539,12 @@ func (r *blobService) GetFromHash(ctx context.Context, sha256 string) (*core.Blo
 		data, err := io.ReadAll(reader)
 		if err != nil {
 			return nil, fmt.Errorf("blob %s: read content: %w: %w", sha256, core.ErrBlobUnavailable, err)
+		}
+		if int64(len(data)) != dbBlob.Size {
+			// Cut short or not this file: never sent as if it were whole.
+			r.log.Error("object size does not match the record", zap.String("hash", sha256),
+				zap.Int64("recorded", dbBlob.Size), zap.Int("stored", len(data)))
+			return nil, fmt.Errorf("blob %s: object size does not match the record: %w", sha256, core.ErrBlobUnavailable)
 		}
 		blob.Blob = data
 	}

@@ -1,6 +1,7 @@
-package gin
+package membudget
 
 import (
+	"errors"
 	"sync"
 	"time"
 )
@@ -12,7 +13,12 @@ import (
 // for room, then is told to try again.
 const (
 	wholeFileBudget = 1 << 30 // bytes of memory, counted at twice the file size
-	wholeFileWait   = 10 * time.Second
+	// Wait is how long a request waits for room before it is told to try
+	// again.
+	Wait = 10 * time.Second
+	// SmallFile: a file under this size has a budget of its own, so a page
+	// of small pictures never waits behind a few large downloads.
+	SmallFile = 1 << 20
 )
 
 type byteBudget struct {
@@ -27,6 +33,25 @@ func newByteBudget(limit int64) *byteBudget {
 }
 
 var wholeFiles = newByteBudget(wholeFileBudget)
+
+// smallFiles is the budget of files under SmallFile: their own, so that a
+// page of small pictures never waits behind a few large downloads, yet is
+// bounded too.
+var smallFiles = newByteBudget(512 << 20)
+
+// ReserveFile makes room for reading a whole file of the given size, counted
+// at twice its size. ok is false when no
+// room came free within Wait: the caller answers 503 with Retry-After.
+// Small files have a budget of their own, beside the large files' one.
+func ReserveFile(size int64) (release func(), ok bool) {
+	if size < SmallFile {
+		return smallFiles.reserve(2*size, Wait)
+	}
+	return wholeFiles.reserve(2*size, Wait)
+}
+
+// ErrBusy is what a service answers when ReserveFile found no room.
+var ErrBusy = errors.New("many large files are being read right now; try again in a few seconds")
 
 // reserve takes n bytes, waiting up to wait for room. A request larger than
 // the whole budget takes all of it. It reports false when no room came free.

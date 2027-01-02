@@ -24,6 +24,11 @@ func SetupRoutes(
 	appCache cache.Cache,
 	log *zap.Logger,
 ) *gin.Engine {
+	if conf != nil {
+		if err := setUploadExemptions(conf.Uploads.UnlimitedKeys, conf.Uploads.UnlimitedNetworks); err != nil {
+			log.Fatal("configure uploads", zap.Error(err))
+		}
+	}
 	r, err := newEngine(conf)
 	if err != nil {
 		log.Fatal("configure client IP", zap.Error(err))

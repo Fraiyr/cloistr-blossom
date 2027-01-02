@@ -17,11 +17,14 @@ func NewHTTPServer(addr string, handler http.Handler) *http.Server {
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Minute,
+		ReadTimeout:       maxRequestRead,
 		WriteTimeout:      30 * time.Minute,
 		IdleTimeout:       2 * time.Minute,
 	}
 }
+
+// maxRequestRead is how long reading one whole request may take.
+const maxRequestRead = 30 * time.Minute
 
 // shutdownGrace is how long running requests get to finish once the process is
 // told to stop. The pod's termination grace period must cover it plus the

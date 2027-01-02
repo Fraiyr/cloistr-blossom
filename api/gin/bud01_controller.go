@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/media"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/membudget"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/metrics"
 	bud01 "git.aegis-hq.xyz/coldforge/cloistr-blossom/src/bud-01"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
@@ -226,9 +228,55 @@ func getBlob(
 			}
 		}
 
+		// A plain download is streamed from the object store: Range, HEAD-like
+		// conditional requests and Content-Length come from ServeContent, and
+		// memory stays at the copy buffer. What cannot be streamed (a file
+		// this server encrypted, one held only in the database) goes on below,
+		// whole and under the budget.
+		if !needsProcessing {
+			if st, err := services.Blob().OpenStream(ctx.Request.Context(), hash); err == nil {
+				defer st.Content.Close()
+				contentType := blobContentType(st.Blob.Type, func() []byte {
+					head := make([]byte, 3072)
+					n, _ := io.ReadFull(st.Content, head)
+					_, _ = st.Content.Seek(0, io.SeekStart)
+					return head[:n]
+				})
+				setSecurityHeaders(ctx, contentType, hash)
+				ctx.Header("Content-Type", contentType)
+				ctx.Header("ETag", `"`+hash+`"`)
+				// One range per request: each range is its own read from the
+				// store, so a request naming hundreds would cost hundreds.
+				// With more than one, the whole file is the answer (RFC 9110
+				// lets a server ignore Range).
+				if strings.Contains(ctx.Request.Header.Get("Range"), ",") {
+					ctx.Request.Header.Del("Range")
+				}
+				content := &failedReads{ReadSeeker: st.Content}
+				counted := &countingResponse{ResponseWriter: ctx.Writer}
+				http.ServeContent(counted, ctx.Request, "", time.Unix(st.Blob.Uploaded, 0), content)
+				metrics.DownloadBytes.Add(float64(counted.n)) // what was sent: a range, or nothing for a 304
+				if content.err != nil && ctx.Request.Context().Err() == nil {
+					metrics.DownloadsTotal.WithLabelValues("error").Inc()
+					if counted.n == 0 {
+						// The store has the file but would not give it. Nothing has
+						// been sent (gin sends the status with the first byte of
+						// the body): say so, not 200 without a body.
+						for _, h := range []string{"Accept-Ranges", "Content-Disposition", "Content-Length", "Content-Range", "Content-Type", "ETag", "Last-Modified"} {
+							ctx.Writer.Header().Del(h)
+						}
+						abortLookupUnavailable(ctx)
+					}
+					return
+				}
+				metrics.DownloadsTotal.WithLabelValues("success").Inc()
+				return
+			}
+		}
+
 		// Room in the memory budget for the whole file, before it is read.
 		if desc, err := services.Blob().GetDescriptor(ctx.Request.Context(), hash); err == nil && desc != nil {
-			release, ok := wholeFiles.reserve(2*desc.Size, wholeFileWait)
+			release, ok := membudget.ReserveFile(desc.Size)
 			if !ok {
 				abortDownloadsBusy(ctx)
 				return
@@ -386,11 +434,11 @@ func hasBlob(
 		// content is loaded only when the stored type is unusable and GET
 		// would sniff it.
 		contentType := blobContentType(blob.Type, func() []byte {
-			full, err := bud01.GetBlob(ctx.Request.Context(), services, hash)
+			head, err := services.Blob().Peek(ctx.Request.Context(), hash, 3072)
 			if err != nil {
 				return nil
 			}
-			return full.Blob
+			return head
 		})
 		setSecurityHeaders(ctx, contentType, hash)
 		ctx.Header("Content-Type", contentType)
@@ -410,3 +458,29 @@ func abortDownloadsBusy(ctx *gin.Context) {
 // slotFetchTimeout bounds reading the stored file while the decode slot is
 // held, so a hanging object store cannot block every thumbnail.
 const slotFetchTimeout = 10 * time.Second
+
+// failedReads remembers the error of a failed read.
+type failedReads struct {
+	io.ReadSeeker
+	err error
+}
+
+func (f *failedReads) Read(p []byte) (int, error) {
+	n, err := f.ReadSeeker.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		f.err = err
+	}
+	return n, err
+}
+
+// countingResponse counts the body bytes written, for the download figure.
+type countingResponse struct {
+	http.ResponseWriter
+	n int64
+}
+
+func (c *countingResponse) Write(p []byte) (int, error) {
+	n, err := c.ResponseWriter.Write(p)
+	c.n += int64(n)
+	return n, err
+}

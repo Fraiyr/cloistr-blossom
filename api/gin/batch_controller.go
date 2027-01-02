@@ -3,6 +3,7 @@ package gin
 import (
 	"errors"
 	"fmt"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/membudget"
 	"io"
 	"net/http"
 	"strconv"
@@ -39,6 +40,8 @@ func (c *BatchController) BatchUpload(ctx *gin.Context) {
 	}
 
 	// Parse multipart form
+	// The form is read before any file: its body must keep moving.
+	watchProgress(ctx)
 	form, err := ctx.MultipartForm()
 	if err != nil {
 		clerrors.BadRequest(clerrors.CodeInvalidInput, fmt.Sprintf("failed to parse form: %v", err)).Abort(ctx)
@@ -68,6 +71,12 @@ func (c *BatchController) BatchUpload(ctx *gin.Context) {
 	}
 
 	// Process each file
+	var releaseFile func()
+	defer func() {
+		if releaseFile != nil {
+			releaseFile()
+		}
+	}()
 	for _, fileHeader := range files {
 		file, err := fileHeader.Open()
 		if err != nil {
@@ -75,6 +84,20 @@ func (c *BatchController) BatchUpload(ctx *gin.Context) {
 			return
 		}
 		defer file.Close()
+
+		// Room for this file before it is read; the previous one's is given
+		// back, its bytes are stored by now.
+		if releaseFile != nil {
+			releaseFile()
+			releaseFile = nil
+		}
+		r, ok := membudget.ReserveFile(fileHeader.Size)
+		if !ok {
+			ctx.Header("Retry-After", "5")
+			clerrors.New(clerrors.CodeServiceUnavailable, "the server is receiving many large files right now; please try again in a few seconds", http.StatusServiceUnavailable).Abort(ctx)
+			return
+		}
+		releaseFile = r
 
 		// Read file data
 		data, err := io.ReadAll(file)

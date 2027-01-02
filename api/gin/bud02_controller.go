@@ -38,6 +38,11 @@ func uploadBlob(
 			}
 		}
 
+		release, ok := reserveBody(ctx, int64(services.Settings().GetMaxUploadSizeBytes()))
+		if !ok {
+			return
+		}
+		defer release()
 		bodyBytes, err := io.ReadAll(ctx.Request.Body)
 		defer func(body io.ReadCloser) {
 			err := body.Close()
@@ -46,7 +51,7 @@ func uploadBlob(
 			}
 		}(ctx.Request.Body)
 		if err != nil {
-			clerrors.BadRequest(clerrors.CodeInvalidInput, fmt.Sprintf("failed to read request body: %s", err.Error())).Abort(ctx)
+			abortBodyError(ctx, err)
 			return
 		}
 

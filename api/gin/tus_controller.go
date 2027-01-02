@@ -8,8 +8,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/membudget"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -384,6 +386,11 @@ func (h *TusHandler) tusPatch() gin.HandlerFunc {
 				ctx.String(http.StatusForbidden, tusBlockedMessage)
 				return
 			}
+			if errors.Is(err, membudget.ErrBusy) {
+				ctx.Header("Retry-After", "5")
+				ctx.String(http.StatusServiceUnavailable, "the server is receiving many large files right now; please try again in a few seconds")
+				return
+			}
 			if errors.Is(err, errTusBlocklistUnavailable) {
 				// Keep the upload: the client can retry the last chunk.
 				ctx.Header("Content-Type", "text/plain")
@@ -547,6 +554,11 @@ var errTusChunkTooLarge = errors.New("chunk exceeds Upload-Length")
 // whole rather than truncated.
 func (h *TusHandler) appendBody(ctx *gin.Context, info *core.TusUpload, offset int64) (int64, error) {
 	remaining := info.Size - offset
+	release, err := startBody(ctx, remaining+1)
+	if err != nil {
+		return offset, err
+	}
+	defer release()
 	data, err := io.ReadAll(io.LimitReader(ctx.Request.Body, remaining+1))
 	if err != nil {
 		return offset, fmt.Errorf("read chunk: %w", err)
@@ -563,6 +575,11 @@ func (h *TusHandler) appendBody(ctx *gin.Context, info *core.TusUpload, offset i
 // match.
 func (h *TusHandler) matchStoredTail(ctx *gin.Context, info *core.TusUpload, offset int64) (int64, error) {
 	remaining := info.Size - offset
+	release, err := startBody(ctx, remaining+1)
+	if err != nil {
+		return offset, err
+	}
+	defer release()
 	data, err := io.ReadAll(io.LimitReader(ctx.Request.Body, remaining+1))
 	if err != nil {
 		return offset, fmt.Errorf("read chunk: %w", err)
@@ -584,6 +601,12 @@ func chunkErrorStatus(err error) int {
 		return http.StatusConflict
 	case errors.Is(err, errTusChunkTooLarge):
 		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, membudget.ErrBusy):
+		return http.StatusServiceUnavailable
+	case errors.Is(err, errTooManyUploads):
+		return http.StatusTooManyRequests
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return http.StatusRequestTimeout
 	default:
 		return http.StatusInternalServerError
 	}
@@ -642,6 +665,11 @@ func (h *TusHandler) finalizeUpload(ctx *gin.Context, uploadID string, info *cor
 		return nil, errTusAccessDenied
 	}
 
+	release, ok := membudget.ReserveFile(info.Size)
+	if !ok {
+		return nil, membudget.ErrBusy
+	}
+	defer release()
 	data, err := h.store.ReadAll(ctx.Request.Context(), uploadID)
 	if err != nil {
 		return nil, fmt.Errorf("read upload: %w", err)

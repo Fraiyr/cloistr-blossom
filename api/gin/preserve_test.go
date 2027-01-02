@@ -65,17 +65,23 @@ func newPreserveEnv(t *testing.T) *preserveEnv {
 	return e
 }
 
-// as sends a request signed by sk for this file.
-func (e *preserveEnv) as(sk, action, method, path string, body []byte) *httptest.ResponseRecorder {
+// authFor is the Authorization header of sk for action on hash.
+func (e *preserveEnv) authFor(sk, action, hash string) string {
 	e.t.Helper()
 	ev := nostr.Event{Kind: 24242, CreatedAt: nostr.Now(), Content: action, Tags: nostr.Tags{
-		{"t", action}, {"x", e.hash}, {"expiration", strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)},
+		{"t", action}, {"x", hash}, {"expiration", strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)},
 	}}
 	require.NoError(e.t, ev.Sign(sk))
 	raw, err := json.Marshal(ev)
 	require.NoError(e.t, err)
+	return "Nostr " + base64.StdEncoding.EncodeToString(raw)
+}
+
+// as sends a request signed by sk for this file.
+func (e *preserveEnv) as(sk, action, method, path string, body []byte) *httptest.ResponseRecorder {
+	e.t.Helper()
 	req := httptest.NewRequest(method, path, bytes.NewReader(body))
-	req.Header.Set("Authorization", "Nostr "+base64.StdEncoding.EncodeToString(raw))
+	req.Header.Set("Authorization", e.authFor(sk, action, e.hash))
 	w := httptest.NewRecorder()
 	e.r.ServeHTTP(w, req)
 	return w

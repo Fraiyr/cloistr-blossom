@@ -95,7 +95,9 @@ func checkDecodable(src []byte) (image.Config, string, error) {
 		if n > MaxJPEGScans || int64(n)*px > MaxJPEGWork {
 			return cfg, format, fmt.Errorf("%w: %d scans over %d pixels", ErrImageTooLarge, n, px)
 		}
-		if progressive, components := jpegFrame(src); (progressive || components == 4) && px > MaxHeavyJPEGPixels {
+		// A frame header that cannot be found (a stray byte between
+		// segments) counts as heavy.
+		if progressive, components := jpegFrame(src); (progressive || components != 3 && components != 1) && px > MaxHeavyJPEGPixels {
 			return cfg, format, fmt.Errorf("%w: progressive or four-channel jpeg of %d pixels", ErrImageTooLarge, px)
 		}
 	}

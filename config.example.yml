@@ -76,6 +76,8 @@ quota:
 #   presigned_expiry: "1h"
 #
 #   # Redirect to CDN instead of proxying content
+#   # BREAKS DOWNLOADS THROUGH STASH: Stash's server follows no redirects
+#   # (from its release of 2027-01). Do not turn this on while Stash serves files.
 #   # true: Returns 302 redirect to CDN URL (saves bandwidth)
 #   # false: Proxies content through the API (maintains control)
 #   redirect: true
@@ -513,3 +515,12 @@ allowed_mime_types:
 #   # Days after which a deleted file with an undecided csam report is really
 #   # deleted. 0: never, a person must decide. Get legal advice before setting it.
 #   undecided_report_days: 0
+
+# Services exempt from the number of unfinished uploads (three per key and
+# per address at a time). Only services that upload for many people at once:
+# Mail stores every attachment under its own key; Stash hands on everybody's
+# uploads from its own address. Never list a person. The 30 s limit without
+# progress holds for everybody.
+# uploads:
+#   unlimited_keys: ["<mail service public key, hex>"]
+#   unlimited_networks: ["<stash pod network, CIDR>"]
