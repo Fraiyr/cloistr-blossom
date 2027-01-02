@@ -29,6 +29,11 @@ func deleteRecord(ctx context.Context, database *sql.DB, queries *db.Queries, ha
 	}
 	defer tx.Rollback()
 	q := queries.WithTx(tx)
+	// Wait for a report being filed about this file before looking for reports:
+	// a delete that waits inside its own statement would not see it.
+	if _, err := q.LockBlobRow(ctx, hash); err != nil {
+		return false, fmt.Errorf("lock record: %w", err)
+	}
 	record, err := recordOf(ctx, q, hash)
 	if err != nil {
 		return false, err

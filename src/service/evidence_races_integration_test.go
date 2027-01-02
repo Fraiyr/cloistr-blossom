@@ -111,3 +111,44 @@ func TestReportWhileTheStoreDeletes_Postgres(t *testing.T) {
 		})
 	}
 }
+
+// A delete by a moderator, by expiry or by the clean-up that meets a report
+// just being filed waits for it, and then sees it.
+func TestDeleteWhileAReportIsFiled_Postgres(t *testing.T) {
+	if integrationDB == nil {
+		t.Skip("no Postgres")
+	}
+	_, err := integrationDB.Exec(`DROP SCHEMA IF EXISTS filed_test CASCADE; CREATE SCHEMA filed_test`)
+	require.NoError(t, err)
+	database, err := db.NewDBWithConfig(db.DBConfig{Driver: "postgres", DSN: integrationDSN + " search_path=filed_test"}, "../../db/migrations")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		database.Close()
+		_, _ = integrationDB.Exec(`DROP SCHEMA filed_test CASCADE`)
+	})
+	ctx := context.Background()
+	local, err := storage.NewLocalStorage(t.TempDir())
+	require.NoError(t, err)
+	queries := db.New(database)
+	stored, err := NewBlobService(database, queries, local, nil, "http://test.invalid", zap.NewNop())
+	require.NoError(t, err)
+	blobs := stored.(*blobService)
+	_, err = saveRm(ctx, blobs, rmAlice)
+	require.NoError(t, err)
+
+	deleted := make(chan error, 1)
+	require.NoError(t, blobs.withReportLock(ctx, rmHash, func(q *db.Queries, _ *db.GetStoredBlobMetaRow, _ bool) error {
+		if _, err := q.CreateReport(ctx, db.CreateReportParams{BlobHash: rmHash, Reason: string(core.ReportReasonCSAM), CreatedAt: 1}); err != nil {
+			return err
+		}
+		go func() { deleted <- blobs.DeleteFromHash(ctx, rmHash) }()
+		time.Sleep(300 * time.Millisecond) // the delete now waits for this report
+		return nil
+	}))
+	require.ErrorIs(t, <-deleted, core.ErrBlobPreserved)
+	_, err = queries.GetStoredBlobMeta(ctx, rmHash)
+	require.NoError(t, err, "the record is still there")
+	exists, err := local.Exists(ctx, rmHash)
+	require.NoError(t, err)
+	require.True(t, exists)
+}
