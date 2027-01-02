@@ -92,7 +92,7 @@ func (s *moderationService) createLimitedReport(ctx context.Context, reporterPub
 		return nil, core.ErrReportAlreadyOpen
 	}
 	details = core.CutText(details, maxReportDetails)
-	dbReport, err := s.queries.CreateLimitedReport(ctx, db.CreateLimitedReportParams{
+	params := db.CreateLimitedReportParams{
 		ReporterPubkey: sql.NullString{String: reporterPubkey, Valid: !unverified},
 		Unverified:     unverified,
 		BlobHash:       hash,
@@ -101,7 +101,18 @@ func (s *moderationService) createLimitedReport(ctx context.Context, reporterPub
 		Details:        sql.NullString{String: details, Valid: details != ""},
 		CreatedAt:      time.Now().Unix(),
 		ReporterAddr:   sql.NullString{String: fp, Valid: true},
-	})
+	}
+	var dbReport db.Report
+	create := func(q *db.Queries) (int32, error) {
+		var err error
+		dbReport, err = q.CreateLimitedReport(ctx, params)
+		return dbReport.ID, err
+	}
+	if reason == core.ReportReasonCSAM {
+		err = s.storeCSAM(ctx, hash, create)
+	} else {
+		_, err = create(s.queries)
+	}
 	if err != nil {
 		// Two at once from one address: the unique index refuses the second.
 		if again, checkErr := s.openReportFrom(ctx, hash, fp, reason); checkErr == nil && again {
@@ -134,6 +145,13 @@ func (s *moderationService) reportLimitReached(ctx context.Context, unverified b
 		return false, fmt.Errorf("look up the file: %w", err)
 	}
 	here := err == nil
+	if !here { // being deleted right now: its bytes may still be there
+		note, _, err := notedRecord(ctx, s.queries, hash)
+		if err != nil {
+			return false, err
+		}
+		here = note != nil
+	}
 	if here {
 		known, err := s.queries.HasPendingCSAMReport(ctx, hash)
 		if err != nil {

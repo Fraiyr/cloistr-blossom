@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -29,11 +30,20 @@ func deleteRecord(ctx context.Context, database *sql.DB, queries *db.Queries, ha
 	}
 	defer tx.Rollback()
 	q := queries.WithTx(tx)
+	// Wait for a report being filed about this file before looking for reports:
+	// a delete that waits inside its own statement would not see it.
+	if _, err := q.LockBlobRow(ctx, hash); err != nil {
+		return false, fmt.Errorf("lock record: %w", err)
+	}
+	record, err := recordOf(ctx, q, hash)
+	if err != nil {
+		return false, err
+	}
 	deleted, err := del(q)
 	if err != nil || !deleted {
 		return false, err
 	}
-	if err := noteRemoval(ctx, q, hash, false); err != nil {
+	if err := noteRemoval(ctx, q, hash, record, false); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -42,10 +52,88 @@ func deleteRecord(ctx context.Context, database *sql.DB, queries *db.Queries, ha
 	return true, nil
 }
 
-func noteRemoval(ctx context.Context, q *db.Queries, hash string, overdue bool) error {
+// removedRecord is what was known of a file when its record was deleted.
+type removedRecord struct {
+	db.GetStoredBlobMetaRow
+	owners []noteOwner
+}
+
+// noteOwner is somebody who owned the file at that moment. The first uploader,
+// named in the record, may have left long before.
+type noteOwner struct {
+	Pubkey  string `json:"pubkey"`
+	Created int64  `json:"created"`
+}
+
+// recordOf reads the record of a file that is about to be deleted, and who owns
+// it; nil when it has none.
+func recordOf(ctx context.Context, q *db.Queries, hash string) (*removedRecord, error) {
+	meta, err := q.GetStoredBlobMeta(ctx, hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read record: %w", err)
+	}
+	rows, err := q.ListOwnersAtDelete(ctx, hash)
+	if err != nil {
+		return nil, fmt.Errorf("read owners: %w", err)
+	}
+	record := &removedRecord{GetStoredBlobMetaRow: meta}
+	for _, row := range rows {
+		record.owners = append(record.owners, noteOwner{Pubkey: row.Pubkey, Created: row.Created})
+	}
+	return record, nil
+}
+
+// notedRecord reads back what noteRemoval wrote; nil when nothing was noted.
+func notedRecord(ctx context.Context, q *db.Queries, hash string) (record *removedRecord, since int64, err error) {
+	note, err := q.GetRemovedRecord(ctx, hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("read removed record: %w", err)
+	}
+	record = &removedRecord{GetStoredBlobMetaRow: db.GetStoredBlobMetaRow{
+		Hash: hash, Pubkey: note.UploaderPubkey.String, Created: note.UploadedAt.Int64,
+		Size: note.BlobSize.Int64, Type: note.BlobType.String,
+		EncryptionMode: note.EncryptionMode.String, EncryptedDek: note.EncryptedDek,
+		EncryptionNonce: note.EncryptionNonce, OriginalSize: note.OriginalSize,
+	}}
+	if err := json.Unmarshal([]byte(note.Owners.String), &record.owners); err != nil {
+		return nil, 0, fmt.Errorf("read noted owners: %w", err)
+	}
+	return record, note.Since, nil
+}
+
+// noteRemoval puts the file on the list of removals. record is what its record
+// held, nil when it is not known; it goes with the removal (see withReportLock).
+func noteRemoval(ctx context.Context, q *db.Queries, hash string, record *removedRecord, overdue bool) error {
 	now := time.Now()
 	if err := q.NoteObjectRemoval(ctx, db.NoteObjectRemovalParams{Hash: hash, Since: now.Unix(), Token: now.UnixNano(), Overdue: overdue}); err != nil {
 		return fmt.Errorf("note object removal: %w", err)
+	}
+	if record == nil {
+		return nil
+	}
+	owners, err := json.Marshal(record.owners)
+	if err != nil {
+		return fmt.Errorf("note owners: %w", err)
+	}
+	if err := q.NoteRemovedRecord(ctx, db.NoteRemovedRecordParams{
+		Hash:            hash,
+		UploaderPubkey:  sql.NullString{String: record.Pubkey, Valid: true},
+		UploadedAt:      sql.NullInt64{Int64: record.Created, Valid: true},
+		BlobSize:        sql.NullInt64{Int64: record.Size, Valid: true},
+		BlobType:        sql.NullString{String: record.Type, Valid: true},
+		EncryptionMode:  sql.NullString{String: record.EncryptionMode, Valid: true},
+		EncryptedDek:    record.EncryptedDek,
+		EncryptionNonce: record.EncryptionNonce,
+		OriginalSize:    record.OriginalSize,
+		Owners:          sql.NullString{String: string(owners), Valid: true},
+	}); err != nil {
+		return fmt.Errorf("note removed record: %w", err)
 	}
 	return nil
 }
@@ -78,7 +166,7 @@ func removeObject(ctx context.Context, database *sql.DB, queries *db.Queries, st
 	kept, err := takeAway(ctx, database, queries, store, hash, overdue)
 	if err != nil {
 		if !listed { // a failed save has no record whose delete listed it
-			if noteErr := noteRemoval(ctx, queries, hash, overdue); noteErr != nil {
+			if noteErr := noteRemoval(ctx, queries, hash, nil, overdue); noteErr != nil {
 				return errors.Join(err, noteErr)
 			}
 		}
@@ -199,7 +287,7 @@ func (r *blobService) leftBehind(ctx context.Context, hash string) error {
 	if _, err := r.queries.GetStoredBlobMeta(ctx, hash); !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	return noteRemoval(ctx, r.queries, hash, false)
+	return noteRemoval(ctx, r.queries, hash, nil, false)
 }
 
 // RefreshObjectRemovalMetrics sets the figures the alert on unfinished deletes

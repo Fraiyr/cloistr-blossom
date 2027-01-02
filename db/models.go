@@ -145,12 +145,21 @@ type MirroredMedium struct {
 }
 
 type ObjectRemoval struct {
-	Hash      string
-	Since     int64
-	Token     int64
-	Attempts  int64
-	LastError sql.NullString
-	Overdue   bool
+	Hash            string
+	Since           int64
+	Token           int64
+	Attempts        int64
+	LastError       sql.NullString
+	UploaderPubkey  sql.NullString
+	UploadedAt      sql.NullInt64
+	BlobSize        sql.NullInt64
+	BlobType        sql.NullString
+	EncryptionMode  sql.NullString
+	EncryptedDek    sql.NullString
+	EncryptionNonce sql.NullString
+	OriginalSize    sql.NullInt64
+	Owners          sql.NullString
+	Overdue         bool
 }
 
 type PaymentRequest struct {

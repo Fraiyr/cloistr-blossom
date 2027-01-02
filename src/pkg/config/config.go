@@ -223,6 +223,12 @@ type ModerationConfig struct {
 	// (2) uploading the file again answers that it was removed, which tells the
 	// uploader about the report.
 	HideReportedCSAM bool `yaml:"hide_reported_csam"`
+	// HideReportedCSAMKnownRisk says that the operator knows what the switch
+	// above means: anybody can report without an account, and the first such
+	// report about a file is always taken, so any stranger can take any file
+	// whose address they know offline until a person decides. The server refuses
+	// to start with the switch on and this off.
+	HideReportedCSAMKnownRisk bool `yaml:"hide_reported_csam_known_risk"`
 	// ReportPage serves the plain report page at GET /report, for people
 	// without an account. Off by default: its words are a public text and
 	// need the operator's approval before it is switched on. Reports sent

@@ -183,7 +183,8 @@ func TestRetry_LeavesEvidenceAlone(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, removeObject(ctx, f.db, f.q, f.store, rmHash, false))
 		require.True(t, f.stored(t), when)
-		require.Equal(t, 1, countRows(t, database, "object_removals"), when)
+		require.Equal(t, 1, countRows(t, database, "blobs"), "%s: its record is back", when)
+		require.Zero(t, countRows(t, database, "object_removals"), "%s: nothing is to be removed any more", when)
 		require.NoError(t, RefreshObjectRemovalMetrics(ctx, f.q))
 		require.Zero(t, testutil.ToFloat64(metrics.ObjectRemovalsPending), "%s: no alert to delete it", when)
 		if when == "undecided" {
@@ -197,10 +198,10 @@ func TestRetry_LeavesEvidenceAlone(t *testing.T) {
 func TestFinish_OnlyTheRemovalThatWasDone(t *testing.T) {
 	_, q, _, _ := removalEnv(t)
 	ctx := context.Background()
-	require.NoError(t, noteRemoval(ctx, q, rmHash, false))
+	require.NoError(t, noteRemoval(ctx, q, rmHash, nil, false))
 	first, err := q.GetObjectRemovalToken(ctx, rmHash)
 	require.NoError(t, err)
-	require.NoError(t, noteRemoval(ctx, q, rmHash, false))
+	require.NoError(t, noteRemoval(ctx, q, rmHash, nil, false))
 	require.NoError(t, q.FinishObjectRemoval(ctx, db.FinishObjectRemovalParams{Hash: rmHash, Token: first}))
 	_, err = q.GetObjectRemovalToken(ctx, rmHash)
 	require.NoError(t, err, "still to do")
@@ -245,7 +246,7 @@ func TestOrphans_ReportsEachKindAndChangesNothing(t *testing.T) {
 	put(h("interrupted save"))
 	put("hls/" + h("deleted video") + "/master.m3u8")
 	put(h("delete still to do"))
-	require.NoError(t, noteRemoval(ctx, q, h("delete still to do"), false))
+	require.NoError(t, noteRemoval(ctx, q, h("delete still to do"), nil, false))
 	put("tus-abc-0-ff")
 	put(h("copied from another server"))
 	_, err = database.Exec(`INSERT INTO federated_blobs (hash, size, mime_type, status, discovered_at, last_seen_at) VALUES ($1, 5, 'text/plain', 'mirrored', 1, 1)`, h("copied from another server"))
@@ -320,7 +321,7 @@ func TestRetry_StopsWhenTheStoreRefusesEverything(t *testing.T) {
 	f := newRemovalFixture(t, database)
 	ctx := context.Background()
 	for i := 0; i < 3*maxRefusals; i++ {
-		require.NoError(t, noteRemoval(ctx, f.q, hashOf([]byte{byte(i)}), false))
+		require.NoError(t, noteRemoval(ctx, f.q, hashOf([]byte{byte(i)}), nil, false))
 	}
 	f.later(t)
 	f.store.stuck = true
@@ -352,7 +353,7 @@ func TestRetry_ANewReportBeforeTheRetryKeepsTheBytes(t *testing.T) {
 	_, err = f.blobs.DeleteReference(ctx, rmAlice, rmHash)
 	require.NoError(t, err)
 	f.store.stuck = true
-	require.NoError(t, mod.ReviewReport(ctx, r1.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+	require.NoError(t, mod.ReviewReport(ctx, r1.ID, "", core.ReportStatusDismissed, core.ReportActionNone, "m"))
 	_, _ = f.blobs.CarryOutHeldDeletions(ctx)
 	require.Equal(t, 1, countRows(t, database, "object_removals"), "the refused removal is on the list")
 	_, err = mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "new evidence")

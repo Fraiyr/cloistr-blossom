@@ -1096,6 +1096,10 @@ func (r *blobService) dropReference(ctx context.Context, sha256 string, remove f
 	if _, err := q.LockBlobRow(ctx, sha256); err != nil {
 		return false, fmt.Errorf("lock blob: %w", err)
 	}
+	record, err := recordOf(ctx, q, sha256)
+	if err != nil {
+		return false, err
+	}
 	removed, err := remove(q)
 	if err != nil {
 		return false, fmt.Errorf("delete reference: %w", err)
@@ -1118,7 +1122,7 @@ func (r *blobService) dropReference(ctx context.Context, sha256 string, remove f
 			return false, fmt.Errorf("remove ownerless blob: %w", err)
 		}
 		if last {
-			if err := noteRemoval(ctx, q, sha256, overdue); err != nil {
+			if err := noteRemoval(ctx, q, sha256, record, overdue); err != nil {
 				return false, err
 			}
 		}
