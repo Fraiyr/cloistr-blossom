@@ -1,9 +1,13 @@
 package gin
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 
@@ -123,4 +127,77 @@ func TestTusFinalizeRetry_UnfinishedUploadStillRejectsOldOffset(t *testing.T) {
 
 	w := tusPatchOn(r, id, 0, data[:5])
 	assert.Equal(t, http.StatusConflict, w.Code, "an upload not yet complete keeps strict offsets")
+}
+
+// A client that gets 503 for its last chunk asks HEAD, and takes an offset at
+// the end as "the file is there". It was not, and the parts were swept.
+func TestTusHead_FinishesACompleteUpload(t *testing.T) {
+	shared := newTusShared(t)
+	mod := &fakeBlocklist{}
+	r := shared.replicaWithBlocklist(t, mod)
+	data := []byte("hello, world")
+	stored := func() bool {
+		_, err := shared.blobs.GetFromHash(context.Background(), sha256Hex(data))
+		return err == nil
+	}
+
+	id := tusCreateOn(t, r, len(data))
+	require.Equal(t, http.StatusNoContent, tusPatchOn(r, id, 0, data[:5]).Code)
+	w := tusHeadOn(r, id)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "5", w.Header().Get("Upload-Offset"), "an unfinished upload is only reported")
+	require.False(t, stored())
+
+	// The last chunk is stored, and the finish cannot be made.
+	_, err := shared.store.AppendChunk(context.Background(), id, 5, data[5:])
+	require.NoError(t, err)
+	mod.err = errors.New("blocklist unavailable")
+	w = tusHeadOn(r, id)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.Empty(t, w.Header().Get("Upload-Offset"), "nothing that looks finished")
+	require.False(t, stored())
+
+	mod.err = nil
+	w = tusHeadOn(r, id)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, strconv.Itoa(len(data)), w.Header().Get("Upload-Offset"))
+	require.True(t, stored(), "finished means that the file is there")
+}
+
+// A whole file sent with the creation request is a file, not only parts.
+func TestTusCreate_WithTheWholeFileMakesIt(t *testing.T) {
+	shared := newTusShared(t)
+	r := shared.replicaWithBlocklist(t, &fakeBlocklist{})
+	data := []byte("sent at once")
+	req := httptest.NewRequest(http.MethodPost, "/files", bytes.NewReader(data))
+	req.Header.Set("X-Test-Caller", tusOwnerPK)
+	req.Header.Set("Content-Type", "application/offset+octet-stream")
+	req.Header.Set("Upload-Length", strconv.Itoa(len(data)))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	require.Equal(t, strconv.Itoa(len(data)), w.Header().Get("Upload-Offset"))
+	_, err := shared.blobs.GetFromHash(context.Background(), sha256Hex(data))
+	require.NoError(t, err)
+}
+
+// Bytes that do not match their checksum must not become a file by asking
+// HEAD afterwards, which knows no checksum.
+func TestTusChecksumMismatch_IsFinal(t *testing.T) {
+	shared := newTusShared(t)
+	r := shared.replicaWithBlocklist(t, &fakeBlocklist{})
+	data := []byte("damaged on the way")
+	id := tusCreateOn(t, r, len(data))
+	req := httptest.NewRequest(http.MethodPatch, "/files/"+id, bytes.NewReader(data))
+	req.Header.Set("X-Test-Caller", tusOwnerPK)
+	req.Header.Set("Content-Type", "application/offset+octet-stream")
+	req.Header.Set("Upload-Offset", "0")
+	sum := sha256.Sum256([]byte("what was meant"))
+	req.Header.Set("Upload-Checksum", "sha256 "+base64.StdEncoding.EncodeToString(sum[:]))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, statusChecksumMismatch, w.Code, w.Body.String())
+	require.Equal(t, http.StatusNotFound, tusHeadOn(r, id).Code)
+	_, err := shared.blobs.GetFromHash(context.Background(), sha256Hex(data))
+	require.Error(t, err)
 }

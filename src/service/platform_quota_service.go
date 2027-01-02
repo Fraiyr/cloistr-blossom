@@ -60,7 +60,11 @@ func (s *platformQuotaService) GetUser(ctx context.Context, pubkey string) (*cor
 	}
 
 	// Check if user is banned (access denied means banned or no access)
-	hasAccess, _ := s.client.HasAccess(ctx, pubkey)
+	hasAccess, err := s.client.HasAccess(ctx, pubkey)
+	if err != nil {
+		s.log.Error("failed to check platform access", zap.String("pubkey", pubkey), zap.Error(err))
+		return nil, core.ErrAccountUnavailable
+	}
 
 	return &core.User{
 		Pubkey:     pubkey,

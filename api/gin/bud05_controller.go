@@ -71,6 +71,9 @@ func uploadMedia(
 		// Tier limits apply to the bytes the user sent, before processing.
 		// The daily count is taken only after the save below succeeds.
 		if err := services.UploadLimits().CheckUpload(ctx.Request.Context(), pubkey, mimetype.Detect(bodyBytes).String(), len(bodyBytes)); err != nil {
+			if abortOnAccount(ctx, err) {
+				return
+			}
 			clerrors.BadRequest(clerrors.CodeUploadFailed, err.Error()).Abort(ctx)
 			return
 		}

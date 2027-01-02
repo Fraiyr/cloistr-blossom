@@ -43,21 +43,22 @@ func (s *uploadLimitsService) IsEnabled() bool {
 	return s.conf.Enabled
 }
 
-// getTier resolves the tier for pubkey. Falls back to TierAnonymous on error
-// (fail closed), and to TierNamed when no platform client is configured.
-func (s *uploadLimitsService) getTier(ctx context.Context, pubkey string) platform.Tier {
+// getTier resolves the tier for pubkey: TierNamed when no platform client is
+// configured, core.ErrAccountUnavailable when it could not be read. Somebody
+// who pays must not be told that their file is too large for an anonymous key.
+func (s *uploadLimitsService) getTier(ctx context.Context, pubkey string) (platform.Tier, error) {
 	if s.platformClient == nil {
 		// Standalone mode: all users get Named limits (same as platform.GetTier standalone behaviour).
-		return platform.TierNamed
+		return platform.TierNamed, nil
 	}
 	tier, err := s.platformClient.GetTier(ctx, pubkey)
 	if err != nil {
-		s.log.Warn("upload_limits: failed to resolve user tier, defaulting to anonymous",
+		s.log.Warn("upload_limits: failed to resolve user tier",
 			zap.String("pubkey", pubkey),
 			zap.Error(err))
-		return platform.TierAnonymous
+		return "", core.ErrAccountUnavailable
 	}
-	return tier
+	return tier, nil
 }
 
 // tierConfig returns the per-tier limits for the given tier.
@@ -78,7 +79,10 @@ func (s *uploadLimitsService) ValidateMimeType(ctx context.Context, pubkey strin
 	if !s.conf.Enabled {
 		return nil
 	}
-	tier := s.getTier(ctx, pubkey)
+	tier, err := s.getTier(ctx, pubkey)
+	if err != nil {
+		return err
+	}
 	tc := s.tierConfig(tier)
 	if len(tc.AllowedTypePrefixes) == 0 {
 		return nil // no per-tier allowlist configured
@@ -101,7 +105,10 @@ func (s *uploadLimitsService) ValidateFileSize(ctx context.Context, pubkey strin
 	if !s.conf.Enabled {
 		return nil
 	}
-	tier := s.getTier(ctx, pubkey)
+	tier, err := s.getTier(ctx, pubkey)
+	if err != nil {
+		return err
+	}
 	tc := s.tierConfig(tier)
 	if tc.MaxFileBytes == 0 {
 		return nil // no per-tier cap configured
@@ -125,7 +132,10 @@ func dailyUploadKey(pubkey string) string { return "upload_day:" + pubkey }
 // UploadsPerDay cap is already used up. It reads the counter without
 // adding to it (AllowN with n=0). A value of 0 means no cap.
 func (s *uploadLimitsService) checkDailyRoom(ctx context.Context, pubkey string) error {
-	tier := s.getTier(ctx, pubkey)
+	tier, err := s.getTier(ctx, pubkey)
+	if err != nil {
+		return err
+	}
 	tc := s.tierConfig(tier)
 	if tc.UploadsPerDay == 0 {
 		return nil // no per-day cap configured for this tier
@@ -161,7 +171,11 @@ func (s *uploadLimitsService) RecordUpload(ctx context.Context, pubkey string) {
 	if !s.conf.Enabled {
 		return
 	}
-	if tc := s.tierConfig(s.getTier(ctx, pubkey)); tc.UploadsPerDay > 0 {
+	tier, err := s.getTier(ctx, pubkey)
+	if err != nil {
+		return // already stored, and logged; this one goes uncounted
+	}
+	if tc := s.tierConfig(tier); tc.UploadsPerDay > 0 {
 		s.limiter.Allow(ctx, dailyUploadKey(pubkey), tc.UploadsPerDay, dailyUploadWindow)
 	}
 }

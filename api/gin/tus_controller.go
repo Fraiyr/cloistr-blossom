@@ -173,6 +173,9 @@ func (h *TusHandler) tusCreate() gin.HandlerFunc {
 		// the full tier check runs again on the finished upload.
 		if h.limits != nil {
 			if err := h.limits.ValidateFileSize(ctx, pubkey.(string), int(uploadLength)); err != nil {
+				if abortOnAccount(ctx, err) {
+					return
+				}
 				ctx.Header("Content-Type", "text/plain")
 				ctx.String(http.StatusRequestEntityTooLarge, err.Error())
 				return
@@ -202,6 +205,10 @@ func (h *TusHandler) tusCreate() gin.HandlerFunc {
 			return
 		}
 
+		// Return location of new resource
+		location := fmt.Sprintf("%s/files/%s", h.cdnBaseURL, uploadID)
+		ctx.Header("Location", location)
+
 		// Handle creation-with-upload extension
 		if ctx.Request.ContentLength > 0 {
 			// Client is sending data with the creation request
@@ -213,12 +220,12 @@ func (h *TusHandler) tusCreate() gin.HandlerFunc {
 				ctx.String(chunkErrorStatus(err), err.Error())
 				return
 			}
+			info.Offset = chunk
+			if chunk >= info.Size && !h.finish(ctx, uploadID, &info, "") {
+				return
+			}
 			ctx.Header("Upload-Offset", strconv.FormatInt(chunk, 10))
 		}
-
-		// Return location of new resource
-		location := fmt.Sprintf("%s/files/%s", h.cdnBaseURL, uploadID)
-		ctx.Header("Location", location)
 
 		h.log.Info("tus upload created",
 			zap.String("upload_id", uploadID),
@@ -255,6 +262,12 @@ func (h *TusHandler) tusHead() gin.HandlerFunc {
 		if time.Now().Unix() > info.ExpiresAt {
 			_ = h.deleteUpload(uploadID)
 			ctx.Status(http.StatusGone)
+			return
+		}
+
+		// Every byte is here but the file was not made, because the finish was
+		// refused for the moment (503) or the server stopped: make it now.
+		if info.Size > 0 && info.Offset >= info.Size && !h.finish(ctx, uploadID, info, "") {
 			return
 		}
 
@@ -384,69 +397,9 @@ func (h *TusHandler) tusPatch() gin.HandlerFunc {
 
 		// Check if upload is complete
 		if newOffset >= info.Size {
-			// Finalize upload
-			blob, err := h.finalizeUpload(ctx, uploadID, info, expectedChecksum)
-			if errors.Is(err, core.ErrPubkeyBlocked) {
-				// Blocked after the upload was created; it can never finish.
-				_ = h.deleteUpload(uploadID)
-				metrics.BlockedUploadsTotal.Inc()
-				ctx.Header("Content-Type", "text/plain")
-				ctx.String(http.StatusForbidden, tusBlockedMessage)
+			if !h.finish(ctx, uploadID, info, expectedChecksum) {
 				return
 			}
-			if errors.Is(err, membudget.ErrBusy) {
-				ctx.Header("Retry-After", "5")
-				ctx.String(http.StatusServiceUnavailable, "the server is receiving many large files right now; please try again in a few seconds")
-				return
-			}
-			if errors.Is(err, errTusBlocklistUnavailable) {
-				// Keep the upload: the client can retry the last chunk.
-				ctx.Header("Content-Type", "text/plain")
-				ctx.String(http.StatusServiceUnavailable, blocklistUnavailableMessage)
-				return
-			}
-			if abortOnAccount(ctx, err) {
-				return // the upload is kept: the client can retry the last chunk
-			}
-			if errors.Is(err, errTusAccessDenied) {
-				// Lost access after the upload was created; it can never finish.
-				_ = h.deleteUpload(uploadID)
-				ctx.Header("Content-Type", "text/plain")
-				ctx.String(http.StatusForbidden, tusAccessDeniedMessage)
-				return
-			}
-			if errors.Is(err, core.ErrFileSizeLimit) {
-				// Over the current cap; it can never finish.
-				_ = h.deleteUpload(uploadID)
-				ctx.Header("Content-Type", "text/plain")
-				ctx.String(http.StatusRequestEntityTooLarge, "upload too large")
-				return
-			}
-			if errors.Is(err, core.ErrHashRemoved) || errors.Is(err, core.ErrContentBlocked) || errors.Is(err, core.ErrContentQuarantined) {
-				// Refused before storing; the same bytes can never finish.
-				_ = h.deleteUpload(uploadID)
-				ctx.Header("Content-Type", "text/plain")
-				ctx.String(http.StatusForbidden, saveRefusalMessage(err))
-				return
-			}
-			if errors.Is(err, core.ErrBlobUnavailable) {
-				// Keep the upload: the client can retry the last chunk.
-				ctx.Header("Content-Type", "text/plain")
-				ctx.Header("Retry-After", strconv.Itoa(lookupRetryAfterSeconds))
-				ctx.String(http.StatusServiceUnavailable, "storage is temporarily unavailable; try again shortly")
-				return
-			}
-			if err != nil {
-				h.log.Error("finalize upload failed", zap.Error(err))
-				ctx.Header("Content-Type", "text/plain")
-				ctx.String(http.StatusInternalServerError, err.Error())
-				return
-			}
-
-			h.log.Info("tus upload completed",
-				zap.String("upload_id", uploadID),
-				zap.String("hash", blob.Sha256),
-				zap.Int64("size", blob.Size))
 		}
 
 		ctx.Status(http.StatusNoContent)
@@ -663,6 +616,104 @@ func (h *TusHandler) accessCheck(ctx *gin.Context, pubkey string) error {
 	return h.acr.Validate(ctx.Request.Context(), pubkey, core.ResourceUpload)
 }
 
+// statusChecksumMismatch is the tus protocol's status for it.
+const statusChecksumMismatch = 460
+
+var errTusChecksum = errors.New("checksum mismatch")
+
+// finish turns an upload whose every byte is stored into a file, and answers
+// the request if it could not. Whoever reports such an upload's offset must
+// call it first: a client takes offset = length as "the file is there".
+func (h *TusHandler) finish(ctx *gin.Context, uploadID string, info *core.TusUpload, expectedChecksum string) bool {
+	blob, err := h.finalizeUpload(ctx, uploadID, info, expectedChecksum)
+	if errors.Is(err, core.ErrPubkeyBlocked) {
+		// Blocked after the upload was created; it can never finish.
+		_ = h.deleteUpload(uploadID)
+		metrics.BlockedUploadsTotal.Inc()
+		ctx.Header("Content-Type", "text/plain")
+		ctx.String(http.StatusForbidden, tusBlockedMessage)
+		return false
+	}
+	if errors.Is(err, membudget.ErrBusy) {
+		ctx.Header("Retry-After", "5")
+		ctx.String(http.StatusServiceUnavailable, "the server is receiving many large files right now; please try again in a few seconds")
+		return false
+	}
+	if errors.Is(err, errTusBlocklistUnavailable) {
+		// Keep the upload: the client can retry the last chunk.
+		ctx.Header("Content-Type", "text/plain")
+		ctx.String(http.StatusServiceUnavailable, blocklistUnavailableMessage)
+		return false
+	}
+	if abortOnAccount(ctx, err) {
+		return false // the upload is kept: the client can try again
+	}
+	if errors.Is(err, errTusAccessDenied) {
+		// Lost access after the upload was created; it can never finish.
+		_ = h.deleteUpload(uploadID)
+		ctx.Header("Content-Type", "text/plain")
+		ctx.String(http.StatusForbidden, tusAccessDeniedMessage)
+		return false
+	}
+	if errors.Is(err, errTusChecksum) {
+		// The stored bytes are not what was sent; they can never finish.
+		_ = h.deleteUpload(uploadID)
+		ctx.Header("Content-Type", "text/plain")
+		ctx.String(statusChecksumMismatch, err.Error())
+		return false
+	}
+	if errors.Is(err, core.ErrFileSizeLimit) {
+		// Over the current cap; it can never finish.
+		_ = h.deleteUpload(uploadID)
+		ctx.Header("Content-Type", "text/plain")
+		ctx.String(http.StatusRequestEntityTooLarge, "upload too large")
+		return false
+	}
+	if errors.Is(err, core.ErrUploadFileTooLarge) || errors.Is(err, core.ErrUploadMimeTypeNotAllowed) {
+		// The account's tier does not take this file; it can never finish.
+		_ = h.deleteUpload(uploadID)
+		status := http.StatusForbidden
+		if errors.Is(err, core.ErrUploadFileTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		ctx.Header("Content-Type", "text/plain")
+		ctx.String(status, err.Error())
+		return false
+	}
+	if errors.Is(err, core.ErrDailyUploadLimitReached) {
+		// Kept: there is room again tomorrow, or never if it expires first.
+		ctx.Header("Content-Type", "text/plain")
+		ctx.String(http.StatusTooManyRequests, err.Error())
+		return false
+	}
+	if errors.Is(err, core.ErrHashRemoved) || errors.Is(err, core.ErrContentBlocked) || errors.Is(err, core.ErrContentQuarantined) {
+		// Refused before storing; the same bytes can never finish.
+		_ = h.deleteUpload(uploadID)
+		ctx.Header("Content-Type", "text/plain")
+		ctx.String(http.StatusForbidden, saveRefusalMessage(err))
+		return false
+	}
+	if errors.Is(err, core.ErrBlobUnavailable) {
+		// Keep the upload: the client can retry the last chunk.
+		ctx.Header("Content-Type", "text/plain")
+		ctx.Header("Retry-After", strconv.Itoa(lookupRetryAfterSeconds))
+		ctx.String(http.StatusServiceUnavailable, "storage is temporarily unavailable; try again shortly")
+		return false
+	}
+	if err != nil {
+		h.log.Error("finalize upload failed", zap.Error(err))
+		ctx.Header("Content-Type", "text/plain")
+		ctx.String(http.StatusInternalServerError, err.Error())
+		return false
+	}
+
+	h.log.Info("tus upload completed",
+		zap.String("upload_id", uploadID),
+		zap.String("hash", blob.Sha256),
+		zap.Int64("size", blob.Size))
+	return true
+}
+
 // finalizeUpload completes the upload and creates the blob.
 func (h *TusHandler) finalizeUpload(ctx *gin.Context, uploadID string, info *core.TusUpload, expectedChecksum string) (*core.Blob, error) {
 	// The key may have been blocklisted or lost access since the upload was
@@ -701,7 +752,7 @@ func (h *TusHandler) finalizeUpload(ctx *gin.Context, uploadID string, info *cor
 	if expectedChecksum != "" {
 		expectedBytes, err := base64.StdEncoding.DecodeString(expectedChecksum)
 		if err == nil && hex.EncodeToString(expectedBytes) != hashStr {
-			return nil, fmt.Errorf("checksum mismatch")
+			return nil, errTusChecksum
 		}
 	}
 

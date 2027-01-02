@@ -375,6 +375,10 @@ status or the words: a payment request (BUD-07) is a `402` too, with the code `P
 When the account could not be checked (the database did not answer), they answer `503`
 `SERVICE_UNAVAILABLE` with `Retry-After`: nothing is wrong with the upload, try it again.
 
+A resumable upload whose last byte arrived but whose finish got a `503` is kept. Send the last chunk
+again, or just ask `HEAD /files/:id`: it finishes the upload first, and answers with the full
+`Upload-Offset` only when the file exists.
+
 ### BUD-07 Payments
 
 Paid uploads via Lightning Network (BOLT-11) or Cashu (ecash).

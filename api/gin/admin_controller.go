@@ -170,6 +170,9 @@ func getAdminUser(services core.Services) gin.HandlerFunc {
 				clerrors.NotFound(clerrors.CodeResourceNotFound, "user not found").Abort(ctx)
 				return
 			}
+			if abortOnAccount(ctx, err) {
+				return
+			}
 			clerrors.InternalError(clerrors.CodeInternalError, err.Error()).Abort(ctx)
 			return
 		}
