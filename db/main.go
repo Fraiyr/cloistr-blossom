@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	// The driver open uses. Imported here so that no command can forget it; the
 	// SQLite one comes with sqlite_placeholders.go.
@@ -95,6 +96,13 @@ func countOwnerless(dbi *sql.DB) int64 {
 	return n
 }
 
+// dsnValue quotes a value for a Postgres connection string. Unquoted, a
+// password with a space ends early and the driver's error quotes the rest, and
+// an empty value takes the next setting as its own.
+func dsnValue(v string) string {
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(v) + "'"
+}
+
 func open(cfg DBConfig) (*sql.DB, string, error) {
 	var dbi *sql.DB
 	var err error
@@ -106,7 +114,8 @@ func open(cfg DBConfig) (*sql.DB, string, error) {
 		if dsn == "" {
 			dsn = fmt.Sprintf(
 				"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-				cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.Database, cfg.SSLMode,
+				dsnValue(cfg.Host), cfg.Port, dsnValue(cfg.User), dsnValue(cfg.Password),
+				dsnValue(cfg.Database), dsnValue(cfg.SSLMode),
 			)
 		}
 		dbi, err = sql.Open("postgres", dsn)
