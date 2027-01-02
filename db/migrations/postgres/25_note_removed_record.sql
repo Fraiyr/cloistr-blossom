@@ -12,8 +12,11 @@ ALTER TABLE object_removals ADD COLUMN encryption_mode TEXT;
 ALTER TABLE object_removals ADD COLUMN encrypted_dek TEXT;
 ALTER TABLE object_removals ADD COLUMN encryption_nonce TEXT;
 ALTER TABLE object_removals ADD COLUMN original_size BIGINT;
+-- Everyone who owned it at that moment, as JSON.
+ALTER TABLE object_removals ADD COLUMN owners TEXT;
 
 -- +migrate Down
+ALTER TABLE object_removals DROP COLUMN owners;
 ALTER TABLE object_removals DROP COLUMN original_size;
 ALTER TABLE object_removals DROP COLUMN encryption_nonce;
 ALTER TABLE object_removals DROP COLUMN encrypted_dek;

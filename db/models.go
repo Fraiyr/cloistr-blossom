@@ -158,6 +158,7 @@ type ObjectRemoval struct {
 	EncryptedDek    sql.NullString
 	EncryptionNonce sql.NullString
 	OriginalSize    sql.NullInt64
+	Owners          sql.NullString
 }
 
 type PaymentRequest struct {

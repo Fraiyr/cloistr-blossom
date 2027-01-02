@@ -231,10 +231,71 @@ func TestReportWithoutTheLock_IsMarkedAndLookedAtAgain(t *testing.T) {
 // unlockable never gets the lock.
 type unlockable struct{ *blobService }
 
-func (u unlockable) withReportLock(ctx context.Context, hash string, file func(*db.Queries, *db.GetStoredBlobMetaRow, bool) error) error {
+func (u unlockable) withReportLock(ctx context.Context, hash string, file func(*db.Queries, *removedRecord, bool) error) error {
 	known, err := u.knownFile(ctx, hash)
 	if err != nil {
 		return err
 	}
 	return file(u.queries, known, true)
+}
+
+// Alice uploaded first and left; Bob had the file until he deleted it. Both are
+// shown, also when the bytes are gone; only Bob is an owner who deleted it now.
+func TestReportAfterTheRecord_ShowsTheLastOwner(t *testing.T) {
+	for _, bytesGone := range []bool{false, true} {
+		database, _, _, _ := removalEnv(t)
+		f := newRemovalFixture(t, database)
+		ctx := context.Background()
+		for _, key := range []string{rmAlice, rmBob} {
+			_, err := saveRm(ctx, f.blobs, key)
+			require.NoError(t, err)
+		}
+		_, err := f.blobs.DeleteReference(ctx, rmAlice, rmHash)
+		require.NoError(t, err)
+		f.store.stuck = true
+		_, err = f.blobs.DeleteReference(ctx, rmBob, rmHash)
+		require.NoError(t, err)
+		f.store.stuck = false
+		if bytesGone {
+			require.NoError(t, f.store.LocalStorage.Delete(ctx, rmHash))
+		}
+		mod, err := NewModerationService(f.q, f.blobs, nil, zap.NewNop())
+		require.NoError(t, err)
+		report, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
+		require.NoError(t, err)
+		owners, err := mod.ReportedBlobOwners(ctx, report.ID)
+		require.NoError(t, err)
+		require.Equal(t, []string{rmBob, rmAlice}, owners)
+		if !bytesGone {
+			require.Equal(t, 1, count(t, f.db, `SELECT count(*) FROM blob_references WHERE pubkey = $1 AND deleted_at IS NOT NULL`, rmBob))
+			require.Equal(t, 1, count(t, f.db, `SELECT count(*) FROM blob_references`))
+		}
+		_, err = mod.ActionReport(ctx, report.ID, core.ReportActionUserBanned, "mod", rmBob)
+		require.NoError(t, err, "the last owner can be banned")
+	}
+}
+
+// Expiry and a moderator's delete take the file from everybody at once: all of
+// them are noted, put back hidden, and let go when the report is dismissed.
+func TestReportAfterTheRecord_EveryOwnerAtOnce(t *testing.T) {
+	database, _, _, _ := removalEnv(t)
+	f := newRemovalFixture(t, database)
+	ctx := context.Background()
+	for _, key := range []string{rmAlice, rmBob} {
+		_, err := saveRm(ctx, f.blobs, key)
+		require.NoError(t, err)
+	}
+	f.store.stuck = true
+	require.NoError(t, f.blobs.DeleteFromHash(ctx, rmHash))
+	f.store.stuck = false
+	mod, err := NewModerationService(f.q, f.blobs, nil, zap.NewNop())
+	require.NoError(t, err)
+	report, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
+	require.NoError(t, err)
+	require.Equal(t, 2, count(t, f.db, `SELECT count(*) FROM blob_references WHERE deleted_at IS NOT NULL`))
+	served, err := f.blobs.Exists(ctx, rmHash)
+	require.NoError(t, err)
+	require.False(t, served)
+	require.NoError(t, mod.ReviewReport(ctx, report.ID, core.ReportReasonCSAM, core.ReportStatusDismissed, core.ReportActionNone, "mod"))
+	nothingLeft(t, f)
 }

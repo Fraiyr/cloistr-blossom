@@ -103,9 +103,9 @@ func TestReportWhileTheStoreDeletes_Postgres(t *testing.T) {
 			require.Equal(t, rmAlice, after.UploaderPubkey)
 			if c.marked {
 				require.Equal(t, lookAgain, after.Details)
-				return
+			} else {
+				require.Empty(t, after.Details)
 			}
-			require.Empty(t, after.Details)
 			require.Equal(t, 1, count(t, database, `SELECT count(*) FROM object_removals WHERE encrypted_dek = $1`, wrappedKey), "the key stays with the report")
 			require.Zero(t, count(t, database, `SELECT count(*) FROM blobs`))
 		})
@@ -137,7 +137,7 @@ func TestDeleteWhileAReportIsFiled_Postgres(t *testing.T) {
 	require.NoError(t, err)
 
 	deleted := make(chan error, 1)
-	require.NoError(t, blobs.withReportLock(ctx, rmHash, func(q *db.Queries, _ *db.GetStoredBlobMetaRow, _ bool) error {
+	require.NoError(t, blobs.withReportLock(ctx, rmHash, func(q *db.Queries, _ *removedRecord, _ bool) error {
 		if _, err := q.CreateReport(ctx, db.CreateReportParams{BlobHash: rmHash, Reason: string(core.ReportReasonCSAM), CreatedAt: 1}); err != nil {
 			return err
 		}

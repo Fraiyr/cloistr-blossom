@@ -62,10 +62,12 @@ WHERE blob_references.pubkey = $1 AND blob_references.hash = $2 AND deleted_at I
   );
 
 -- name: InsertHiddenReference :exec
--- An owner who had already deleted the file when a report about it came.
+-- An owner who had already deleted the file when a report about it came. A row
+-- left over from before (SQLite does not cascade) is hidden as well: with the
+-- record back it would show the file to everyone.
 INSERT INTO blob_references (pubkey, hash, created, deleted_at)
 VALUES ($1, $2, $3, $4)
-ON CONFLICT (pubkey, hash) DO NOTHING;
+ON CONFLICT (pubkey, hash) DO UPDATE SET deleted_at = excluded.deleted_at;
 
 -- name: HideReportedBlobReferences :many
 -- The same for every owner at once, for expiry. Changes nothing unless such a
@@ -86,6 +88,13 @@ SELECT pubkey
 FROM blob_references
 WHERE hash = $1
 ORDER BY created;
+
+-- name: ListOwnersAtDelete :many
+-- For the note a delete leaves until the bytes are gone.
+SELECT pubkey, created
+FROM blob_references
+WHERE hash = $1
+ORDER BY created, pubkey;
 
 -- name: ListHeldDeletions :many
 -- Deletes that waited for a report and may now be carried out: nobody has the

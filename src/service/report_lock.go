@@ -21,7 +21,7 @@ const lookAgain = "[Server note: the file was being deleted when this report cam
 
 // reportLocker is the blob storage as far as a csam report needs it.
 type reportLocker interface {
-	withReportLock(ctx context.Context, hash string, file func(q *db.Queries, known *db.GetStoredBlobMetaRow, unlocked bool) error) error
+	withReportLock(ctx context.Context, hash string, file func(q *db.Queries, known *removedRecord, unlocked bool) error) error
 }
 
 // withReportLock runs file, which stores a csam report or moves one into that
@@ -29,7 +29,7 @@ type reportLocker interface {
 // file come one after the other, never side by side.
 //
 // When the record is gone but the bytes are not, the record is put back from
-// what the removal noted, as deleted by its uploader and held for the report.
+// what the removal noted, as deleted by its owners and held for the report.
 // That is the state a report before the delete would have led to, and everything
 // after it works the same: nobody is served the file, deciding the report keeps
 // it or carries the delete out.
@@ -41,7 +41,7 @@ type reportLocker interface {
 //
 // The report matters more than the lock: when that cannot be had in time, file
 // runs without it and is told so.
-func (r *blobService) withReportLock(ctx context.Context, hash string, file func(q *db.Queries, known *db.GetStoredBlobMetaRow, unlocked bool) error) error {
+func (r *blobService) withReportLock(ctx context.Context, hash string, file func(q *db.Queries, known *removedRecord, unlocked bool) error) error {
 	// Read before waiting: a removal that ends forgets what it noted.
 	known, err := r.knownFile(ctx, hash)
 	if err != nil {
@@ -50,6 +50,14 @@ func (r *blobService) withReportLock(ctx context.Context, hash string, file func
 	tx, err := r.lockForReport(ctx, hash, known)
 	if err != nil {
 		r.log.Error("a csam report is stored without the lock on its file", zap.Error(err))
+		// A removal is probably running, and forgets its note when it ends. The
+		// report came before that, so what was known is noted anew: the note is
+		// another one then, which that removal does not clear.
+		if known != nil {
+			if err := noteRemoval(ctx, r.queries, hash, known); err != nil {
+				r.log.Error("could not keep what is known of a reported file", zap.Error(err))
+			}
+		}
 		return file(r.queries, known, true)
 	}
 	defer tx.Rollback()
@@ -64,29 +72,18 @@ func (r *blobService) withReportLock(ctx context.Context, hash string, file func
 
 // knownFile is the record of a file, or what its removal noted of it; nil when
 // neither is there.
-func (r *blobService) knownFile(ctx context.Context, hash string) (*db.GetStoredBlobMetaRow, error) {
+func (r *blobService) knownFile(ctx context.Context, hash string) (*removedRecord, error) {
 	record, err := recordOf(ctx, r.queries, hash)
 	if err != nil || record != nil {
 		return record, err
 	}
-	note, err := r.queries.GetRemovedRecord(ctx, hash)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &db.GetStoredBlobMetaRow{
-		Hash: hash, Pubkey: note.UploaderPubkey.String, Created: note.UploadedAt.Int64,
-		Size: note.BlobSize.Int64, Type: note.BlobType.String,
-		EncryptionMode: note.EncryptionMode.String, EncryptedDek: note.EncryptedDek,
-		EncryptionNonce: note.EncryptionNonce, OriginalSize: note.OriginalSize,
-	}, nil
+	record, _, err = notedRecord(ctx, r.queries, hash)
+	return record, err
 }
 
 // lockForReport begins a transaction that holds the hash, with the record put
 // back if the bytes are still there.
-func (r *blobService) lockForReport(ctx context.Context, hash string, known *db.GetStoredBlobMetaRow) (_ *sql.Tx, err error) {
+func (r *blobService) lockForReport(ctx context.Context, hash string, known *removedRecord) (_ *sql.Tx, err error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin: %w", err)
@@ -139,12 +136,9 @@ func (r *blobService) putRecordBack(ctx context.Context, q *db.Queries, hash str
 	if r.storage == nil {
 		return false, nil
 	}
-	note, err := q.GetRemovedRecord(ctx, hash)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read removed record: %w", err)
+	note, since, err := notedRecord(ctx, q, hash)
+	if err != nil || note == nil {
+		return false, err
 	}
 	stored, err := r.storage.Exists(ctx, hash)
 	if err != nil {
@@ -154,25 +148,31 @@ func (r *blobService) putRecordBack(ctx context.Context, q *db.Queries, hash str
 		return false, nil
 	}
 	if _, err := q.InsertBlob(ctx, db.InsertBlobParams{
-		Pubkey:          note.UploaderPubkey.String,
+		Pubkey:          note.Pubkey,
 		Hash:            hash,
-		Type:            note.BlobType.String,
-		Size:            note.BlobSize.Int64,
+		Type:            note.Type,
+		Size:            note.Size,
 		Blob:            []byte{},
-		Created:         note.UploadedAt.Int64,
-		EncryptionMode:  note.EncryptionMode.String,
+		Created:         note.Created,
+		EncryptionMode:  note.EncryptionMode,
 		EncryptedDek:    note.EncryptedDek,
 		EncryptionNonce: note.EncryptionNonce,
 		OriginalSize:    note.OriginalSize,
-		RefCount:        1,
+		RefCount:        int32(max(len(note.owners), 1)),
 	}); err != nil {
 		return false, fmt.Errorf("put record back: %w", err)
 	}
-	if err := q.InsertHiddenReference(ctx, db.InsertHiddenReferenceParams{
-		Pubkey: note.UploaderPubkey.String, Hash: hash, Created: note.UploadedAt.Int64,
-		DeletedAt: sql.NullInt64{Int64: note.Since, Valid: true},
-	}); err != nil {
-		return false, fmt.Errorf("put owner back: %w", err)
+	owners := note.owners
+	if len(owners) == 0 { // the clean-up's: nobody owned it any more
+		owners = []noteOwner{{Pubkey: note.Pubkey, Created: note.Created}}
+	}
+	for _, o := range owners {
+		if err := q.InsertHiddenReference(ctx, db.InsertHiddenReferenceParams{
+			Pubkey: o.Pubkey, Hash: hash, Created: o.Created,
+			DeletedAt: sql.NullInt64{Int64: since, Valid: true},
+		}); err != nil {
+			return false, fmt.Errorf("put owner back: %w", err)
+		}
 	}
 	if err := q.CancelObjectRemoval(ctx, hash); err != nil {
 		return false, fmt.Errorf("cancel removal: %w", err)

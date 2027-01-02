@@ -295,5 +295,6 @@ CREATE TABLE IF NOT EXISTS object_removals (
     encryption_mode TEXT,
     encrypted_dek TEXT,
     encryption_nonce TEXT,
-    original_size BIGINT
+    original_size BIGINT,
+    owners TEXT
 );

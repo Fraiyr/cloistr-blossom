@@ -303,7 +303,7 @@ func (q *Queries) HideReportedBlobReferences(ctx context.Context, arg HideReport
 const insertHiddenReference = `-- name: InsertHiddenReference :exec
 INSERT INTO blob_references (pubkey, hash, created, deleted_at)
 VALUES ($1, $2, $3, $4)
-ON CONFLICT (pubkey, hash) DO NOTHING
+ON CONFLICT (pubkey, hash) DO UPDATE SET deleted_at = excluded.deleted_at
 `
 
 type InsertHiddenReferenceParams struct {
@@ -313,7 +313,9 @@ type InsertHiddenReferenceParams struct {
 	DeletedAt sql.NullInt64
 }
 
-// An owner who had already deleted the file when a report about it came.
+// An owner who had already deleted the file when a report about it came. A row
+// left over from before (SQLite does not cascade) is hidden as well: with the
+// record back it would show the file to everyone.
 func (q *Queries) InsertHiddenReference(ctx context.Context, arg InsertHiddenReferenceParams) error {
 	_, err := q.db.ExecContext(ctx, insertHiddenReference,
 		arg.Pubkey,
@@ -433,6 +435,42 @@ func (q *Queries) ListOwnerDeletions(ctx context.Context, hash string) ([]ListOw
 	for rows.Next() {
 		var i ListOwnerDeletionsRow
 		if err := rows.Scan(&i.Pubkey, &i.DeletedAt, &i.TakenBackAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOwnersAtDelete = `-- name: ListOwnersAtDelete :many
+SELECT pubkey, created
+FROM blob_references
+WHERE hash = $1
+ORDER BY created, pubkey
+`
+
+type ListOwnersAtDeleteRow struct {
+	Pubkey  string
+	Created int64
+}
+
+// For the note a delete leaves until the bytes are gone.
+func (q *Queries) ListOwnersAtDelete(ctx context.Context, hash string) ([]ListOwnersAtDeleteRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOwnersAtDelete, hash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOwnersAtDeleteRow
+	for rows.Next() {
+		var i ListOwnersAtDeleteRow
+		if err := rows.Scan(&i.Pubkey, &i.Created); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

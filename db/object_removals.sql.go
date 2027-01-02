@@ -68,7 +68,7 @@ func (q *Queries) GetObjectRemovalToken(ctx context.Context, hash string) (int64
 }
 
 const getRemovedRecord = `-- name: GetRemovedRecord :one
-SELECT hash, since, token, attempts, last_error, uploader_pubkey, uploaded_at, blob_size, blob_type, encryption_mode, encrypted_dek, encryption_nonce, original_size
+SELECT hash, since, token, attempts, last_error, uploader_pubkey, uploaded_at, blob_size, blob_type, encryption_mode, encrypted_dek, encryption_nonce, original_size, owners
 FROM object_removals
 WHERE hash = $1 AND uploader_pubkey IS NOT NULL
 `
@@ -90,6 +90,7 @@ func (q *Queries) GetRemovedRecord(ctx context.Context, hash string) (ObjectRemo
 		&i.EncryptedDek,
 		&i.EncryptionNonce,
 		&i.OriginalSize,
+		&i.Owners,
 	)
 	return i, err
 }
@@ -210,7 +211,7 @@ func (q *Queries) NoteObjectRemoval(ctx context.Context, arg NoteObjectRemovalPa
 const noteRemovedRecord = `-- name: NoteRemovedRecord :exec
 UPDATE object_removals
 SET uploader_pubkey = $2, uploaded_at = $3, blob_size = $4, blob_type = $5,
-    encryption_mode = $6, encrypted_dek = $7, encryption_nonce = $8, original_size = $9
+    encryption_mode = $6, encrypted_dek = $7, encryption_nonce = $8, original_size = $9, owners = $10
 WHERE hash = $1
 `
 
@@ -224,6 +225,7 @@ type NoteRemovedRecordParams struct {
 	EncryptedDek    sql.NullString
 	EncryptionNonce sql.NullString
 	OriginalSize    sql.NullInt64
+	Owners          sql.NullString
 }
 
 // What the record held, in the transaction that deletes it.
@@ -238,6 +240,7 @@ func (q *Queries) NoteRemovedRecord(ctx context.Context, arg NoteRemovedRecordPa
 		arg.EncryptedDek,
 		arg.EncryptionNonce,
 		arg.OriginalSize,
+		arg.Owners,
 	)
 	return err
 }

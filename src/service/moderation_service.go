@@ -104,7 +104,7 @@ func (s *moderationService) CreateReport(ctx context.Context, reporterPubkey, bl
 // category and returns its id, under the lock on the file, and notes in the
 // report who uploaded the file while that is known.
 func (s *moderationService) storeCSAM(ctx context.Context, blobHash string, store func(*db.Queries) (int32, error)) error {
-	file := func(q *db.Queries, known *db.GetStoredBlobMetaRow, unlocked bool) error {
+	file := func(q *db.Queries, known *removedRecord, unlocked bool) error {
 		id, err := store(q)
 		if err != nil || known == nil {
 			return err
@@ -531,6 +531,18 @@ func (s *moderationService) ReportedBlobOwners(ctx context.Context, reportID int
 	if err != nil {
 		return nil, fmt.Errorf("list owners: %w", err)
 	}
+	// The bytes went in the moment of the report: the note still names them.
+	note, _, err := notedRecord(ctx, s.queries, strings.ToLower(report.BlobHash))
+	if err != nil {
+		return nil, err
+	}
+	if note != nil {
+		for _, o := range note.owners {
+			if !slices.Contains(owners, o.Pubkey) {
+				owners = append(owners, o.Pubkey)
+			}
+		}
+	}
 	if report.UploaderPubkey != "" && !slices.Contains(owners, report.UploaderPubkey) {
 		owners = append(owners, report.UploaderPubkey)
 	}
@@ -618,7 +630,7 @@ func (s *moderationService) preserveReportedBlob(ctx context.Context, report *co
 	if locker, ok := s.blobService.(reportLocker); ok && errors.Is(err, core.ErrBlobNotFound) {
 		// The record can be gone while the bytes are still there, when the
 		// report was taken without the lock: put it back, and look again.
-		if err := locker.withReportLock(ctx, hash, func(*db.Queries, *db.GetStoredBlobMetaRow, bool) error { return nil }); err != nil {
+		if err := locker.withReportLock(ctx, hash, func(*db.Queries, *removedRecord, bool) error { return nil }); err != nil {
 			return nil, fmt.Errorf("look for the file's bytes: %w", err)
 		}
 		blob, err = s.blobService.GetStoredDescriptor(ctx, hash)
