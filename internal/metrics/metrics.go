@@ -257,6 +257,15 @@ var (
 		Help:      "Reports in the csam category waiting for a person",
 	})
 
+	// CSAMReportsFull is 1 while csam reports from outside are being turned
+	// away because the hourly total for everybody is reached. A flood there
+	// must be seen by a person.
+	CSAMReportsFull = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "csam_reports_limit_reached",
+		Help:      "1 while the hourly total of csam reports from outside is reached and further ones are refused",
+	})
+
 	// ReportsPreserved is how many reports were preserved in the last 24 hours.
 	// file is "kept", or "gone" when the file had already been deleted.
 	ReportsPreserved = promauto.NewGaugeVec(prometheus.GaugeOpts{

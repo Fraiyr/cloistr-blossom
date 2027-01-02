@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -434,8 +433,8 @@ func (p *CustomAPIProvider) Scan(ctx context.Context, req *core.ScanRequest) (*c
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		result.Error = fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(respBody))
+		// Not the answer's text: this is logged, and it is a foreign server's words.
+		result.Error = fmt.Sprintf("API returned %d", resp.StatusCode)
 		result.RecommendedAction = core.ScanActionAllow
 		result.ScanDuration = time.Since(start)
 		return result, nil

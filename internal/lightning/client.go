@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"sync"
@@ -34,7 +33,10 @@ type Client struct {
 	mu         sync.RWMutex
 }
 
-// LND REST API response types
+// LND REST API response types.
+//
+// Only the status of a refusal goes into an error, never the answer's text: it
+// can hold an invoice's memo, and errors are logged.
 
 // GetInfoResponse represents the response from /v1/getinfo
 type GetInfoResponse struct {
@@ -159,7 +161,6 @@ func (c *Client) connect() error {
 	c.mu.Unlock()
 
 	c.log.Info("connected to LND node via REST API",
-		zap.String("alias", info.Alias),
 		zap.String("pubkey", info.IdentityPubkey),
 		zap.Uint32("block_height", info.BlockHeight))
 
@@ -182,8 +183,7 @@ func (c *Client) getInfo(ctx context.Context) (*GetInfoResponse, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("LND returned status %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("LND returned status %d", resp.StatusCode)
 	}
 
 	var info GetInfoResponse
@@ -245,8 +245,7 @@ func (c *Client) CreateInvoice(ctx context.Context, amountSats int64, memo strin
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", "", fmt.Errorf("LND returned status %d: %s", resp.StatusCode, string(body))
+		return "", "", fmt.Errorf("LND returned status %d", resp.StatusCode)
 	}
 
 	var addResp AddInvoiceResponse
@@ -290,8 +289,7 @@ func (c *Client) LookupInvoice(ctx context.Context, paymentHash string) (paid bo
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return false, "", fmt.Errorf("LND returned status %d: %s", resp.StatusCode, string(body))
+		return false, "", fmt.Errorf("LND returned status %d", resp.StatusCode)
 	}
 
 	var lookupResp LookupInvoiceResponse

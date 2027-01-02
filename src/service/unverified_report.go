@@ -21,10 +21,16 @@ import (
 // used to fill the moderators' queue. They hold for signed reports too: a key
 // costs nothing to make, so a signature alone proves no one. Signed and
 // unsigned reports share the limit per address and have one each for everybody.
+//
+// csam reports are counted apart from every other kind, in both limits: a real
+// one turned away costs far more than some too many, and many people can stand
+// behind one address. When their total is reached an alert fires (see
+// RefreshReportMetrics).
 const (
-	reportsPerAddrPerHour = 5
-	reportsPerHour        = 200
-	maxReportDetails      = 2000
+	reportsPerAddrPerHour     = 5
+	csamReportsPerAddrPerHour = 30
+	reportsPerHour            = 200 // of each: signed, unsigned, and csam of either
+	maxReportDetails          = 2000
 )
 
 // CreateUnverifiedReport files a report from the plain report form. Unsigned
@@ -69,20 +75,24 @@ func (s *moderationService) createLimitedReport(ctx context.Context, reporterPub
 	if err != nil {
 		return nil, err
 	}
+	csam, perAddr := reason == core.ReportReasonCSAM, int64(reportsPerAddrPerHour)
+	if csam {
+		perAddr = csamReportsPerAddrPerHour
+	}
 	hourAgo := time.Now().Add(-time.Hour).Unix()
 	all, err := s.queries.CountLimitedReportsSince(ctx, db.CountLimitedReportsSinceParams{
-		Unverified: unverified, CreatedAt: hourAgo,
+		Unverified: unverified, CreatedAt: hourAgo, Csam: csam,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("count reports: %w", err)
 	}
 	mine, err := s.queries.CountReportsFromAddrSince(ctx, db.CountReportsFromAddrSinceParams{
-		ReporterAddr: sql.NullString{String: fp, Valid: true}, CreatedAt: hourAgo,
+		ReporterAddr: sql.NullString{String: fp, Valid: true}, CreatedAt: hourAgo, Csam: csam,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("count reports: %w", err)
 	}
-	if all >= reportsPerHour || mine >= reportsPerAddrPerHour {
+	if all >= reportsPerHour || mine >= perAddr {
 		return nil, core.ErrReportLimit
 	}
 	open, err := s.openReportFrom(ctx, hash, fp, reason)

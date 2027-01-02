@@ -228,6 +228,10 @@ type ModerationConfig struct {
 	// need the operator's approval before it is switched on. Reports sent
 	// to POST /report are accepted (with limits) either way.
 	ReportPage bool `yaml:"report_page"`
+	// ReportContact is one public sentence on how else to report a file, added
+	// to the answer when a report is refused because too many were sent, such
+	// as the abuse address. Empty: nothing is added.
+	ReportContact string `yaml:"report_contact"`
 	// UndecidedReportDays: a file its owner has deleted is kept while a csam
 	// report about it is undecided. 0, the default, keeps it until a person
 	// decides. A number carries the delete out after that many days although

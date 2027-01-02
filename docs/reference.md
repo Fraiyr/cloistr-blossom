@@ -407,12 +407,20 @@ Paid uploads via Lightning Network (BOLT-11) or Cashu (ecash).
 
 **Report types:** csam, illegal, copyright, abuse, other
 
-**Limits**, for signed and unsigned reports alike, since a key costs nothing to make: 5 reports an hour
-per address (each file named in a signed report counts as one; an IPv6 /64 is one address), one open
-report per file and address (a `csam` report is also taken beside an open one of another kind), 200 an hour for all signed and 200 for all unsigned ones, and 16 KiB per
-request. The file must be one this server has or has removed; a `csam` report is taken either way.
-Refusals: 404 unknown file, 409 already reported, 429 with `Retry-After`. A signed report of which only
-some files were taken answers 200 and says how many.
+**Limits**, for signed and unsigned reports alike, since a key costs nothing to make. Each file named in a
+signed report counts as one; an IPv6 /64 is one address.
+
+| | `csam` | every other kind |
+|---|---|---|
+| per address and hour | 30 | 5 |
+| for everybody, per hour (signed and unsigned each) | 200 | 200 |
+
+The two columns are counted apart, so ordinary reports never use up the room for `csam` ones. There is one
+open report per file and address (a `csam` report is also taken beside an open one of another kind), and
+16 KiB per request. The file must be one this server has or has removed; a `csam` report is taken either way.
+Refusals: 404 unknown file, 409 already reported, 429 with `Retry-After` and, if set, the sentence in
+`moderation.report_contact`. A signed report of which only some files were taken answers 200 and says how
+many. While the total for `csam` is reached, `cloistr_blossom_csam_reports_limit_reached` is 1.
 
 ### IPFS Pinning
 
