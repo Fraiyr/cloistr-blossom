@@ -257,9 +257,9 @@ var (
 		Help:      "Reports in the csam category waiting for a person",
 	})
 
-	// CSAMReportsFull is 1 while csam reports from outside are being turned
-	// away because the hourly total for everybody is reached. A flood there
-	// must be seen by a person.
+	// CSAMReportsFull is 1 while an hourly total of csam reports from outside
+	// is reached. Further ones are then turned away, except the first about a
+	// file that is here. A flood there must be seen by a person.
 	CSAMReportsFull = promauto.NewGauge(prometheus.GaugeOpts{
 		Namespace: namespace,
 		Name:      "csam_reports_limit_reached",

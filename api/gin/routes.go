@@ -294,11 +294,11 @@ func SetupRoutes(
 	r.GET("/stats", getStats(services))
 
 	// Content reporting and transparency
-	r.POST("/report", submitReport(services, conf.Moderation.ReportContact))          // Unsigned report (JSON or the plain form), limited
+	r.POST("/report", submitReport(services, conf.CdnUrl, conf.Moderation.ReportContact))          // Unsigned report (JSON or the plain form), limited
 	if conf != nil && conf.Moderation.ReportPage {
 		r.GET("/report", getReportPage())
 	}
-	r.PUT("/report", submitReportBUD09(services, conf.Moderation.ReportContact, log)) // BUD-09 NIP-56 signed report
+	r.PUT("/report", submitReportBUD09(services, conf.CdnUrl, conf.Moderation.ReportContact, log)) // BUD-09 NIP-56 signed report
 	r.GET("/transparency", getTransparencyPage(services))
 
 	// Admin dashboard and API

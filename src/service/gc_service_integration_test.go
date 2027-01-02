@@ -155,14 +155,17 @@ func applyGCIntegrationSchema(sqlDB *sql.DB) error {
 			encryption_nonce TEXT,
 			original_size    BIGINT,
 			ref_count        INTEGER NOT NULL DEFAULT 1,
-			expires_at       BIGINT
+			expires_at       BIGINT,
+			shown_created    BIGINT,
+			shown_type       TEXT
 		);
 
 		CREATE TABLE IF NOT EXISTS reports (
 			id SERIAL PRIMARY KEY, blob_hash TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL
 		);
 		CREATE TABLE IF NOT EXISTS object_removals (
-			hash TEXT PRIMARY KEY, since BIGINT NOT NULL, token BIGINT NOT NULL, attempts BIGINT NOT NULL DEFAULT 0, last_error TEXT, overdue BOOLEAN NOT NULL DEFAULT FALSE
+			hash TEXT PRIMARY KEY, since BIGINT NOT NULL, token BIGINT NOT NULL, attempts BIGINT NOT NULL DEFAULT 0, last_error TEXT,
+			uploader_pubkey TEXT, uploaded_at BIGINT, blob_size BIGINT, blob_type TEXT, encryption_mode TEXT, encrypted_dek TEXT, encryption_nonce TEXT, original_size BIGINT, owners TEXT, overdue BOOLEAN NOT NULL DEFAULT FALSE
 		);
 		CREATE TABLE IF NOT EXISTS removed_blobs (
 			hash TEXT PRIMARY KEY, reason TEXT NOT NULL, removed_by TEXT NOT NULL, report_id INTEGER, created_at BIGINT NOT NULL

@@ -130,7 +130,13 @@ func (e *preserveEnv) report(hash, reason string) int {
 
 func (e *preserveEnv) act(id int, action string, ban ...string) *httptest.ResponseRecorder {
 	e.t.Helper()
-	return e.call(http.MethodPost, fmt.Sprintf("/admin/api/reports/%d/action", id), map[string]any{"action": action, "ban": ban})
+	return e.actSeeing(id, e.getReport(id).Reason, action, ban...)
+}
+
+// actSeeing decides on a report as shown with the category seen.
+func (e *preserveEnv) actSeeing(id int, seen, action string, ban ...string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	return e.call(http.MethodPost, fmt.Sprintf("/admin/api/reports/%d/action", id), map[string]any{"action": action, "ban": ban, "reason": seen})
 }
 
 func (e *preserveEnv) pubkey(sk string) string {
@@ -477,4 +483,18 @@ func emptyDir(t *testing.T, dir string) {
 	for _, entry := range entries {
 		require.NoError(t, os.RemoveAll(filepath.Join(dir, entry.Name())))
 	}
+}
+
+// The page says which category the moderator saw; a report that has changed
+// since is not decided.
+func TestReportAction_OnlyForWhatWasSeen(t *testing.T) {
+	e := newPreserveEnv(t)
+	id := e.report(e.hash, "other")
+	require.Equal(t, http.StatusBadRequest, e.call(http.MethodPost, fmt.Sprintf("/admin/api/reports/%d/action", id), map[string]any{"action": "dismissed"}).Code)
+	require.Equal(t, http.StatusOK, e.call(http.MethodPatch, fmt.Sprintf("/admin/api/reports/%d", id), map[string]string{"reason": "csam"}).Code)
+	for _, action := range []string{"dismissed", "removed", "user_banned"} {
+		require.Equal(t, http.StatusConflict, e.actSeeing(id, "other", action, e.pubkey(e.alice)).Code, action)
+	}
+	require.Equal(t, "pending", e.getReport(id).Status)
+	require.Equal(t, http.StatusOK, e.actSeeing(id, "csam", "removed").Code)
 }

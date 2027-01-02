@@ -68,7 +68,7 @@ func (s *moderationService) CreateReport(ctx context.Context, reporterPubkey, bl
 		detailsNull = sql.NullString{String: details, Valid: true}
 	}
 
-	dbReport, err := s.queries.CreateReport(ctx, db.CreateReportParams{
+	params := db.CreateReportParams{
 		ReporterPubkey: reporterPubkeyNull,
 		// Blobs are stored under lowercase hashes; a report filed in uppercase
 		// would otherwise put a hash on the removed list that matches nothing.
@@ -77,7 +77,19 @@ func (s *moderationService) CreateReport(ctx context.Context, reporterPubkey, bl
 		Reason:    string(reason),
 		Details:   detailsNull,
 		CreatedAt: time.Now().Unix(),
-	})
+	}
+	var dbReport db.Report
+	create := func(q *db.Queries) (int32, error) {
+		var err error
+		dbReport, err = q.CreateReport(ctx, params)
+		return dbReport.ID, err
+	}
+	var err error
+	if reason == core.ReportReasonCSAM {
+		err = s.storeCSAM(ctx, params.BlobHash, create)
+	} else {
+		_, err = create(s.queries)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -86,6 +98,37 @@ func (s *moderationService) CreateReport(ctx context.Context, reporterPubkey, bl
 	}
 
 	return s.dbReportToCore(dbReport), nil
+}
+
+// storeCSAM runs store, which files a csam report or moves one into that
+// category and returns its id, under the lock on the file, and notes in the
+// report who uploaded the file while that is known.
+func (s *moderationService) storeCSAM(ctx context.Context, blobHash string, store func(*db.Queries) (int32, error)) error {
+	file := func(q *db.Queries, known *removedRecord, unlocked bool) error {
+		id, err := store(q)
+		if err != nil || known == nil {
+			return err
+		}
+		if unlocked {
+			if err := q.AddReportNote(ctx, db.AddReportNoteParams{ID: id, Note: lookAgain}); err != nil {
+				return fmt.Errorf("mark the report: %w", err)
+			}
+		}
+		if err := q.NoteReportedFile(ctx, db.NoteReportedFileParams{
+			ID:             id,
+			UploaderPubkey: sql.NullString{String: known.Pubkey, Valid: true},
+			UploadedAt:     sql.NullInt64{Int64: known.Created, Valid: true},
+			BlobSize:       sql.NullInt64{Int64: known.Size, Valid: true},
+			BlobType:       sql.NullString{String: known.Type, Valid: true},
+		}); err != nil {
+			return fmt.Errorf("note the uploader: %w", err)
+		}
+		return nil
+	}
+	if locker, ok := s.blobService.(reportLocker); ok {
+		return locker.withReportLock(ctx, strings.ToLower(blobHash), file)
+	}
+	return file(s.queries, nil, false)
 }
 
 // enterCSAM does what a report entering the csam category needs: note who
@@ -127,9 +170,25 @@ func (s *moderationService) RefreshReportMetrics(ctx context.Context) error {
 	}
 	var pending, kept, gone, holds int
 	var firstDue int64 // 0: no hold is needed
+	remind := func(due time.Time) {
+		if now.After(due) {
+			return
+		}
+		holds++
+		if firstDue == 0 || due.Unix() < firstDue {
+			firstDue = due.Unix()
+		}
+	}
 	for _, row := range rows {
 		if row.Status != string(core.ReportStatusPreserved) {
 			pending++
+			if row.WasHere && !row.HasFile {
+				// Deleted in the moment of the report: storage keeps it for 14
+				// days, so the hold cannot wait for a decision. Only for a file
+				// known to have been here; a hash anybody can make up.
+				gone++
+				remind(time.Unix(row.CreatedAt, 0).Add(storageKeeps))
+			}
 			continue
 		}
 		decided := time.Unix(row.ReviewedAt.Int64, 0)
@@ -148,19 +207,14 @@ func (s *moderationService) RefreshReportMetrics(ctx context.Context) error {
 		// nothing, so an owner can delete the file after the report and
 		// before it is changed to csam. Counted from the decision, storage
 		// keeps it for at most this long, and it needs a hold until then.
-		due := decided.Add(storageKeeps)
-		if row.HoldSetAt.Valid || now.After(due) {
-			continue
-		}
-		holds++
-		if firstDue == 0 || due.Unix() < firstDue {
-			firstDue = due.Unix()
+		if !row.HoldSetAt.Valid {
+			remind(decided.Add(storageKeeps))
 		}
 	}
 	full := 0.0
-	for _, unverified := range []bool{true, false} {
-		n, err := s.queries.CountLimitedReportsSince(ctx, db.CountLimitedReportsSinceParams{
-			Unverified: unverified, CreatedAt: now.Add(-time.Hour).Unix(), Csam: true,
+	for _, kind := range []struct{ unverified, here bool }{{true, true}, {true, false}, {false, true}, {false, false}} {
+		n, err := s.queries.CountLimitedCSAMReportsSince(ctx, db.CountLimitedCSAMReportsSinceParams{
+			Unverified: kind.unverified, CreatedAt: now.Add(-time.Hour).Unix(), FileHere: kind.here,
 		})
 		if err != nil {
 			return fmt.Errorf("count csam reports: %w", err)
@@ -255,20 +309,25 @@ func (s *moderationService) GetPendingReportCount(ctx context.Context) (int64, e
 }
 
 // ReviewReport marks a report as reviewed with an action.
-func (s *moderationService) ReviewReport(ctx context.Context, id int32, status core.ReportStatus, action core.ReportAction, reviewerPubkey string) error {
+func (s *moderationService) ReviewReport(ctx context.Context, id int32, seen core.ReportReason, status core.ReportStatus, action core.ReportAction, reviewerPubkey string) error {
 	rows, err := s.queries.UpdateReportStatus(ctx, db.UpdateReportStatusParams{
 		Status:      string(status),
 		ActionTaken: sql.NullString{String: string(action), Valid: true},
 		ReviewedBy:  sql.NullString{String: reviewerPubkey, Valid: true},
 		ReviewedAt:  sql.NullInt64{Int64: time.Now().Unix(), Valid: true},
 		ID:          id,
+		Seen:        string(seen),
 	})
 	if err != nil {
 		return err
 	}
 	if rows == 0 {
-		if _, err := s.GetReport(ctx, id); err != nil {
+		now, err := s.GetReport(ctx, id)
+		if err != nil {
 			return err
+		}
+		if now.Status != core.ReportStatusPreserved {
+			return core.ErrReportChanged
 		}
 		return core.ErrReportPreserved
 	}
@@ -332,12 +391,14 @@ func (s *moderationService) MarkReportCSAM(ctx context.Context, id int32) error 
 	if err != nil {
 		return err
 	}
-	rows, err := s.queries.MarkReportCSAM(ctx, id)
-	if err != nil {
+	if err := s.storeCSAM(ctx, report.BlobHash, func(q *db.Queries) (int32, error) {
+		rows, err := q.MarkReportCSAM(ctx, id)
+		if err == nil && rows == 0 {
+			err = core.ErrReportNotPending
+		}
+		return id, err
+	}); err != nil {
 		return err
-	}
-	if rows == 0 {
-		return core.ErrReportNotPending
 	}
 	if report.Reason != core.ReportReasonCSAM {
 		s.enterCSAM(ctx, id, report.BlobHash)
@@ -485,15 +546,48 @@ func (s *moderationService) ActionReport(ctx context.Context, reportID int32, ac
 		if outcome.Banned, err = s.banOwners(ctx, ban, "Report action: "+string(report.Reason), reviewerPubkey); err != nil {
 			return nil, err
 		}
-		if outcome.FileGone, err = s.removeReportedBlob(ctx, hash); err != nil {
+		outcome.FileGone, err = s.removeReportedBlob(ctx, hash)
+		if errors.Is(err, core.ErrBlobPreserved) {
+			return s.preserveAfterAll(ctx, reportID, hash, action, reviewerPubkey, outcome.Banned)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
 
 	// Update report status
-	if err := s.ReviewReport(ctx, reportID, core.ReportStatusActioned, action, reviewerPubkey); err != nil {
+	err = s.ReviewReport(ctx, reportID, report.Reason, core.ReportStatusActioned, action, reviewerPubkey)
+	if errors.Is(err, core.ErrReportChanged) {
+		return s.preserveAfterAll(ctx, reportID, hash, action, reviewerPubkey, outcome.Banned)
+	}
+	if err != nil {
 		return nil, err
 	}
+	return outcome, nil
+}
+
+// preserveAfterAll is for a file that became evidence while an action on a
+// report about it was running: somebody moved the report to csam, or filed
+// another. What is still there is kept, and when the file is already gone the
+// report is closed as preserved all the same, which raises the alert and the
+// reminder to have storage hold it.
+func (s *moderationService) preserveAfterAll(ctx context.Context, reportID int32, hash string, action core.ReportAction, reviewerPubkey string, banned []string) (*core.ReportOutcome, error) {
+	report, err := s.GetReport(ctx, reportID)
+	if err != nil {
+		return nil, err
+	}
+	evidence, err := isEvidence(ctx, s.queries, hash)
+	if err != nil {
+		return nil, err
+	}
+	if !evidence { // moved to some other category
+		return nil, core.ErrReportChanged
+	}
+	outcome, err := s.preserveReportedBlob(ctx, report, hash, action, reviewerPubkey, nil)
+	if err != nil {
+		return nil, err
+	}
+	outcome.Banned = banned
 	return outcome, nil
 }
 
@@ -508,6 +602,18 @@ func (s *moderationService) ReportedBlobOwners(ctx context.Context, reportID int
 	owners, err := s.queries.ListAllBlobOwners(ctx, strings.ToLower(report.BlobHash))
 	if err != nil {
 		return nil, fmt.Errorf("list owners: %w", err)
+	}
+	// The bytes went in the moment of the report: the note still names them.
+	note, _, err := notedRecord(ctx, s.queries, strings.ToLower(report.BlobHash))
+	if err != nil {
+		return nil, err
+	}
+	if note != nil {
+		for _, o := range note.owners {
+			if !slices.Contains(owners, o.Pubkey) {
+				owners = append(owners, o.Pubkey)
+			}
+		}
 	}
 	if report.UploaderPubkey != "" && !slices.Contains(owners, report.UploaderPubkey) {
 		owners = append(owners, report.UploaderPubkey)
@@ -582,7 +688,7 @@ func (s *moderationService) preserveReportedBlob(ctx context.Context, report *co
 		return nil, fmt.Errorf("add to removed blobs: %w", err)
 	}
 	if report.Status != core.ReportStatusPreserved {
-		if err := s.ReviewReport(ctx, report.ID, core.ReportStatusPreserved, action, reviewerPubkey); err != nil && !errors.Is(err, core.ErrReportPreserved) {
+		if err := s.ReviewReport(ctx, report.ID, "", core.ReportStatusPreserved, action, reviewerPubkey); err != nil && !errors.Is(err, core.ErrReportPreserved) {
 			return nil, fmt.Errorf("mark report preserved: %w", err)
 		}
 		s.log.Warn("report preserved: file hidden, nothing deleted", zap.Int32("report_id", report.ID))
@@ -593,6 +699,14 @@ func (s *moderationService) preserveReportedBlob(ctx context.Context, report *co
 
 	outcome := &core.ReportOutcome{Preserved: true}
 	blob, err := s.blobService.GetStoredDescriptor(ctx, hash)
+	if locker, ok := s.blobService.(reportLocker); ok && errors.Is(err, core.ErrBlobNotFound) {
+		// The record can be gone while the bytes are still there, when the
+		// report was taken without the lock: put it back, and look again.
+		if err := locker.withReportLock(ctx, hash, func(*db.Queries, *removedRecord, bool) error { return nil }); err != nil {
+			return nil, fmt.Errorf("look for the file's bytes: %w", err)
+		}
+		blob, err = s.blobService.GetStoredDescriptor(ctx, hash)
+	}
 	switch {
 	case errors.Is(err, core.ErrBlobNotFound):
 		outcome.FileGone = true

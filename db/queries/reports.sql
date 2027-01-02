@@ -38,10 +38,11 @@ WHERE blob_hash = $1
 ORDER BY created_at DESC;
 
 -- name: UpdateReportStatus :execrows
--- 'preserved' has no way out through the app.
+-- 'preserved' has no way out through the app. seen is the category the decision
+-- was made for; empty for one that holds for every category.
 UPDATE reports
 SET status = $1, action_taken = $2, reviewed_by = $3, reviewed_at = $4
-WHERE id = $5 AND status <> 'preserved';
+WHERE id = $5 AND status <> 'preserved' AND (reason = sqlc.arg(seen) OR CAST(sqlc.arg(seen) AS TEXT) = '');
 
 -- name: MarkReportCSAM :execrows
 UPDATE reports
@@ -98,10 +99,22 @@ SET uploader_pubkey = (SELECT b.pubkey FROM blobs b WHERE b.hash = lower(reports
     blob_type = (SELECT b.type FROM blobs b WHERE b.hash = lower(reports.blob_hash))
 WHERE reports.id = $1 AND reports.uploader_pubkey IS NULL;
 
+-- name: AddReportNote :exec
+UPDATE reports
+SET details = CASE WHEN COALESCE(details, '') = '' THEN CAST(sqlc.arg(note) AS TEXT) ELSE details || ' ' || CAST(sqlc.arg(note) AS TEXT) END
+WHERE id = sqlc.arg(id);
+
+-- name: NoteReportedFile :exec
+-- The same from what was known before the record was deleted.
+UPDATE reports
+SET uploader_pubkey = $2, uploaded_at = $3, blob_size = $4, blob_type = $5
+WHERE id = $1 AND uploader_pubkey IS NULL;
+
 -- name: ListCSAMAlerts :many
 -- Reports somebody must know about: open ones, and those preserved since $1.
 SELECT id, status, created_at, reviewed_at, hold_set_at,
-       EXISTS(SELECT 1 FROM blobs b WHERE b.hash = lower(reports.blob_hash)) AS has_file
+       EXISTS(SELECT 1 FROM blobs b WHERE b.hash = lower(reports.blob_hash)) AS has_file,
+       CAST(uploader_pubkey IS NOT NULL AS BOOLEAN) AS was_here
 FROM reports
 WHERE (reason = 'csam' AND status = 'pending')
    OR (status = 'preserved' AND reviewed_at > $1)
@@ -132,17 +145,27 @@ SELECT EXISTS(
 ) AS open;
 
 -- name: CountLimitedReportsSince :one
--- Signed and unsigned ones are counted apart, and csam apart from every other
--- kind, so that a flood of one does not close another. Reports the server files
+-- Reports of every kind but csam. Signed and unsigned ones are counted apart,
+-- so that a flood of one does not close the other. Reports the server files
 -- itself have no address.
 SELECT COUNT(*) FROM reports
-WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2
-  AND (reason = 'csam') = CAST(sqlc.arg(csam) AS BOOLEAN);
+WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2 AND reason <> 'csam';
 
 -- name: CountReportsFromAddrSince :one
 SELECT COUNT(*) FROM reports
-WHERE reporter_addr = $1 AND created_at >= $2
-  AND (reason = 'csam') = CAST(sqlc.arg(csam) AS BOOLEAN);
+WHERE reporter_addr = $1 AND created_at >= $2 AND reason <> 'csam';
+
+-- name: CountLimitedCSAMReportsSince :one
+-- csam reports, about files that are here or about files that are not: anybody
+-- can make up a hash, so those must not use up the room for the others.
+SELECT COUNT(*) FROM reports
+WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2 AND reason = 'csam'
+  AND EXISTS(SELECT 1 FROM blobs b WHERE b.hash = reports.blob_hash) = CAST(sqlc.arg(file_here) AS BOOLEAN);
+
+-- name: CountCSAMReportsFromAddrSince :one
+SELECT COUNT(*) FROM reports
+WHERE reporter_addr = $1 AND created_at >= $2 AND reason = 'csam'
+  AND EXISTS(SELECT 1 FROM blobs b WHERE b.hash = reports.blob_hash) = CAST(sqlc.arg(file_here) AS BOOLEAN);
 
 -- name: InsertReportAddrKey :exec
 INSERT INTO report_addr_key(id, key) VALUES (1, $1)

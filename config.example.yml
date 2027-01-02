@@ -397,8 +397,8 @@ quota:
 #
 #   # Every still picture is scaled down to fit resize_to pixels a side and
 #   # re-encoded as PNG, which strips its metadata (location, camera,
-#   # comments). Only a small animated image (<= 1 MiB) that already fits is
-#   # kept as it is; a larger animated GIF becomes its first frame, a larger
+#   # comments). Only a small animated image (<= 1 MiB) that already fits keeps
+#   # its frames as they are, with its metadata cut out; a larger animated GIF becomes its first frame, a larger
 #   # animated WebP is refused. The original bytes are checked against the
 #   # removed list before anything is made from them.
 #   resize_to: 256
@@ -531,6 +531,11 @@ allowed_mime_types:
 #   # Off: it stays visible until a person acts. Anybody can file a report.
 #   # Not ready to be turned on: see ModerationConfig for what is missing.
 #   hide_reported_csam: false
+#   # With it on, ANY STRANGER can take any file whose address they know offline
+#   # until a person decides: nobody needs an account to report, and the first
+#   # csam report about a file is always taken. The server refuses to start with
+#   # it on unless this says that you know that.
+#   hide_reported_csam_known_risk: false
 #   # Days after which a deleted file with an undecided csam report is really
 #   # deleted. 0: never, a person must decide. Get legal advice before setting it.
 #   BEFORE setting this above 0: reports need a 'csam since' time first, or an

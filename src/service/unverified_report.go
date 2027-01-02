@@ -24,12 +24,14 @@ import (
 //
 // csam reports are counted apart from every other kind, in both limits: a real
 // one turned away costs far more than some too many, and many people can stand
-// behind one address. When their total is reached an alert fires (see
-// RefreshReportMetrics).
+// behind one address. Among them, those about a file that is not here are
+// counted apart again, since anybody can make up hashes. And the first open one
+// about a file that is here is always taken, whatever the limits say. When a
+// total is reached an alert fires (see RefreshReportMetrics).
 const (
 	reportsPerAddrPerHour     = 5
 	csamReportsPerAddrPerHour = 30
-	reportsPerHour            = 200 // of each: signed, unsigned, and csam of either
+	reportsPerHour            = 200 // each: signed, unsigned; csam signed, unsigned, and both again for files not here
 	maxReportDetails          = 2000
 )
 
@@ -75,24 +77,11 @@ func (s *moderationService) createLimitedReport(ctx context.Context, reporterPub
 	if err != nil {
 		return nil, err
 	}
-	csam, perAddr := reason == core.ReportReasonCSAM, int64(reportsPerAddrPerHour)
-	if csam {
-		perAddr = csamReportsPerAddrPerHour
-	}
-	hourAgo := time.Now().Add(-time.Hour).Unix()
-	all, err := s.queries.CountLimitedReportsSince(ctx, db.CountLimitedReportsSinceParams{
-		Unverified: unverified, CreatedAt: hourAgo, Csam: csam,
-	})
+	full, err := s.reportLimitReached(ctx, unverified, fp, hash, reason)
 	if err != nil {
-		return nil, fmt.Errorf("count reports: %w", err)
+		return nil, err
 	}
-	mine, err := s.queries.CountReportsFromAddrSince(ctx, db.CountReportsFromAddrSinceParams{
-		ReporterAddr: sql.NullString{String: fp, Valid: true}, CreatedAt: hourAgo, Csam: csam,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("count reports: %w", err)
-	}
-	if all >= reportsPerHour || mine >= perAddr {
+	if full {
 		return nil, core.ErrReportLimit
 	}
 	open, err := s.openReportFrom(ctx, hash, fp, reason)
@@ -103,7 +92,7 @@ func (s *moderationService) createLimitedReport(ctx context.Context, reporterPub
 		return nil, core.ErrReportAlreadyOpen
 	}
 	details = core.CutText(details, maxReportDetails)
-	dbReport, err := s.queries.CreateLimitedReport(ctx, db.CreateLimitedReportParams{
+	params := db.CreateLimitedReportParams{
 		ReporterPubkey: sql.NullString{String: reporterPubkey, Valid: !unverified},
 		Unverified:     unverified,
 		BlobHash:       hash,
@@ -112,7 +101,18 @@ func (s *moderationService) createLimitedReport(ctx context.Context, reporterPub
 		Details:        sql.NullString{String: details, Valid: details != ""},
 		CreatedAt:      time.Now().Unix(),
 		ReporterAddr:   sql.NullString{String: fp, Valid: true},
-	})
+	}
+	var dbReport db.Report
+	create := func(q *db.Queries) (int32, error) {
+		var err error
+		dbReport, err = q.CreateLimitedReport(ctx, params)
+		return dbReport.ID, err
+	}
+	if reason == core.ReportReasonCSAM {
+		err = s.storeCSAM(ctx, hash, create)
+	} else {
+		_, err = create(s.queries)
+	}
 	if err != nil {
 		// Two at once from one address: the unique index refuses the second.
 		if again, checkErr := s.openReportFrom(ctx, hash, fp, reason); checkErr == nil && again {
@@ -124,6 +124,52 @@ func (s *moderationService) createLimitedReport(ctx context.Context, reporterPub
 		s.enterCSAM(ctx, dbReport.ID, dbReport.BlobHash)
 	}
 	return s.dbReportToCore(dbReport), nil
+}
+
+// reportLimitReached applies the limits described above.
+func (s *moderationService) reportLimitReached(ctx context.Context, unverified bool, fp, hash string, reason core.ReportReason) (bool, error) {
+	hourAgo, addr := time.Now().Add(-time.Hour).Unix(), sql.NullString{String: fp, Valid: true}
+	if reason != core.ReportReasonCSAM {
+		all, err := s.queries.CountLimitedReportsSince(ctx, db.CountLimitedReportsSinceParams{Unverified: unverified, CreatedAt: hourAgo})
+		if err != nil {
+			return false, fmt.Errorf("count reports: %w", err)
+		}
+		mine, err := s.queries.CountReportsFromAddrSince(ctx, db.CountReportsFromAddrSinceParams{ReporterAddr: addr, CreatedAt: hourAgo})
+		if err != nil {
+			return false, fmt.Errorf("count reports: %w", err)
+		}
+		return all >= reportsPerHour || mine >= reportsPerAddrPerHour, nil
+	}
+	_, err := s.queries.GetStoredBlobMeta(ctx, hash) // also finds a hidden file
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("look up the file: %w", err)
+	}
+	here := err == nil
+	if !here { // being deleted right now: its bytes may still be there
+		note, _, err := notedRecord(ctx, s.queries, hash)
+		if err != nil {
+			return false, err
+		}
+		here = note != nil
+	}
+	if here {
+		known, err := s.queries.HasPendingCSAMReport(ctx, hash)
+		if err != nil {
+			return false, fmt.Errorf("check reports: %w", err)
+		}
+		if !known {
+			return false, nil
+		}
+	}
+	all, err := s.queries.CountLimitedCSAMReportsSince(ctx, db.CountLimitedCSAMReportsSinceParams{Unverified: unverified, CreatedAt: hourAgo, FileHere: here})
+	if err != nil {
+		return false, fmt.Errorf("count reports: %w", err)
+	}
+	mine, err := s.queries.CountCSAMReportsFromAddrSince(ctx, db.CountCSAMReportsFromAddrSinceParams{ReporterAddr: addr, CreatedAt: hourAgo, FileHere: here})
+	if err != nil {
+		return false, fmt.Errorf("count reports: %w", err)
+	}
+	return all >= reportsPerHour || mine >= csamReportsPerAddrPerHour, nil
 }
 
 // openReportFrom tells whether the address already has an open report about

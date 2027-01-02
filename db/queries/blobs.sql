@@ -102,6 +102,12 @@ UPDATE blobs
 SET ref_count = ref_count
 WHERE hash = $1;
 
+-- name: DropHeldHash :exec
+-- Takes back a row inserted only to hold the hash (no type, no size, no owner),
+-- in the same transaction.
+DELETE FROM blobs
+WHERE hash = $1 AND pubkey = '' AND type = '' AND size = 0;
+
 -- name: StartBlobAnew :exec
 -- An upload of a file every owner had deleted: to everyone it is a new file,
 -- with its own date and type and without the old expiry. Changes nothing

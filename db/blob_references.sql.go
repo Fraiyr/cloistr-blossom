@@ -80,7 +80,8 @@ const deleteHeldReference = `-- name: DeleteHeldReference :execrows
 DELETE FROM blob_references
 WHERE blob_references.pubkey = $1 AND blob_references.hash = $2
   AND deleted_at IS NOT NULL
-  AND (deleted_at <= $3 OR NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = blob_references.hash AND r.reason = 'csam' AND r.status = 'pending'))
+  AND ((blob_references.deleted_at <= $3 AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = blob_references.hash AND r.reason = 'csam' AND r.status = 'pending' AND r.created_at > $3))
+       OR NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = blob_references.hash AND r.reason = 'csam' AND r.status = 'pending'))
   AND NOT EXISTS (
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = blob_references.hash AND rb.reason = 'csam'
   )
@@ -300,6 +301,32 @@ func (q *Queries) HideReportedBlobReferences(ctx context.Context, arg HideReport
 	return items, nil
 }
 
+const insertHiddenReference = `-- name: InsertHiddenReference :exec
+INSERT INTO blob_references (pubkey, hash, created, deleted_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (pubkey, hash) DO UPDATE SET deleted_at = excluded.deleted_at
+`
+
+type InsertHiddenReferenceParams struct {
+	Pubkey    string
+	Hash      string
+	Created   int64
+	DeletedAt sql.NullInt64
+}
+
+// An owner who had already deleted the file when a report about it came. A row
+// left over from before (SQLite does not cascade) is hidden as well: with the
+// record back it would show the file to everyone.
+func (q *Queries) InsertHiddenReference(ctx context.Context, arg InsertHiddenReferenceParams) error {
+	_, err := q.db.ExecContext(ctx, insertHiddenReference,
+		arg.Pubkey,
+		arg.Hash,
+		arg.Created,
+		arg.DeletedAt,
+	)
+	return err
+}
+
 const listAllBlobOwners = `-- name: ListAllBlobOwners :many
 SELECT pubkey
 FROM blob_references
@@ -336,7 +363,8 @@ const listHeldDeletions = `-- name: ListHeldDeletions :many
 SELECT br.pubkey, br.hash
 FROM blob_references br
 WHERE br.deleted_at IS NOT NULL
-  AND (br.deleted_at <= $1 OR NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = br.hash AND r.reason = 'csam' AND r.status = 'pending'))
+  AND ((br.deleted_at <= $1 AND NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = br.hash AND r.reason = 'csam' AND r.status = 'pending' AND r.created_at > $1))
+       OR NOT EXISTS (SELECT 1 FROM reports r WHERE lower(r.blob_hash) = br.hash AND r.reason = 'csam' AND r.status = 'pending'))
   AND NOT EXISTS (
     SELECT 1 FROM removed_blobs rb WHERE rb.hash = br.hash AND rb.reason = 'csam'
   )
@@ -356,7 +384,9 @@ type ListHeldDeletionsRow struct {
 
 // Deletes that waited for a report and may now be carried out: nobody has the
 // report open any more. $1 is 0 unless the operator has set a limit in days
-// for undecided reports; then deletes older than it are carried out as well.
+// for undecided reports; then deletes older than it are carried out as well,
+// once the NEWEST undecided report is older than it too: a report that came
+// long after the delete has had no time to be looked at.
 func (q *Queries) ListHeldDeletions(ctx context.Context, arg ListHeldDeletionsParams) ([]ListHeldDeletionsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listHeldDeletions, arg.DeletedAt, arg.Limit)
 	if err != nil {
@@ -409,6 +439,42 @@ func (q *Queries) ListOwnerDeletions(ctx context.Context, hash string) ([]ListOw
 	for rows.Next() {
 		var i ListOwnerDeletionsRow
 		if err := rows.Scan(&i.Pubkey, &i.DeletedAt, &i.TakenBackAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOwnersAtDelete = `-- name: ListOwnersAtDelete :many
+SELECT pubkey, created
+FROM blob_references
+WHERE hash = $1
+ORDER BY created, pubkey
+`
+
+type ListOwnersAtDeleteRow struct {
+	Pubkey  string
+	Created int64
+}
+
+// For the note a delete leaves until the bytes are gone.
+func (q *Queries) ListOwnersAtDelete(ctx context.Context, hash string) ([]ListOwnersAtDeleteRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOwnersAtDelete, hash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOwnersAtDeleteRow
+	for rows.Next() {
+		var i ListOwnersAtDeleteRow
+		if err := rows.Scan(&i.Pubkey, &i.Created); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -170,6 +170,9 @@ func New(
 		log.Warn("deleted files with an undecided csam report are removed after a limit",
 			zap.Int("days", conf.Moderation.UndecidedReportDays))
 	}
+	if err := moderationReady(&conf.Moderation); err != nil {
+		log.Fatal("refusing to start", zap.Error(err))
+	}
 	moderationService, err := NewModerationService(queries, blobService, quotaService, log, HideReportedCSAM(conf.Moderation.HideReportedCSAM))
 	if err != nil {
 		log.Fatal(err.Error())

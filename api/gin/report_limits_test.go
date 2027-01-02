@@ -211,6 +211,66 @@ func TestReports_CSAMHasItsOwnAllowancePerAddress(t *testing.T) {
 	require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.1:1", reportOf(files[0], "abuse")).Code)
 }
 
+// Made-up hashes do not use up the room for reports about files that are here,
+// neither the totals nor one address's share (found by cloistr-audit).
+func TestReports_MadeUpFilesDoNotShutOutRealOnes(t *testing.T) {
+	for _, signed := range []bool{false, true} {
+		e := newPreserveEnv(t)
+		send := func(addr, hash string) int {
+			if signed {
+				return e.sendSigned(addr, "csam", hash).Code / 100
+			}
+			return e.sendReport(addr, reportOf(hash, "csam")).Code / 100
+		}
+		taken := 0
+		for a := 1; a <= 7; a++ {
+			for i := 0; i < 30; i++ {
+				if send(fmt.Sprintf("203.0.113.%d:1", a), fmt.Sprintf("%064x", a*1000+i)) == 2 {
+					taken++
+				}
+			}
+		}
+		require.Equal(t, 200, taken, "made-up ones have a limit")
+		require.Equal(t, 1.0, testutil.ToFloat64(metrics.CSAMReportsFull))
+		require.Equal(t, 2, send("203.0.113.1:1", e.hash), "the first about a file that is here, from an address that is full")
+		require.Equal(t, 2, send("203.0.113.2:1", e.hash), "the second, from another full address")
+		require.Equal(t, 2, send("198.51.100.9:1", e.hash))
+	}
+}
+
+// Even with every total for files that are here reached, the first open report
+// about one more is taken; the second about it is not.
+func TestReports_FirstCSAMReportAboutAFileHereIsNeverRefused(t *testing.T) {
+	e := newPreserveEnv(t)
+	for _, unverified := range []bool{true, false} {
+		e.flood("csam", unverified)
+	}
+	_, err := e.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 200)
+		INSERT INTO blobs (pubkey, hash, type, size, blob, created) SELECT '', 'h' || i, '', 0, x'', 1 FROM n`)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.1:1", reportOf(e.hash, "csam")).Code)
+	require.Equal(t, http.StatusTooManyRequests, e.sendReport("203.0.113.2:1", reportOf(e.hash, "csam")).Code)
+	require.Equal(t, http.StatusTooManyRequests, e.sendSigned("203.0.113.2:1", "csam", e.hash).Code)
+	// Decided: the next one is the first open one again.
+	_, err = e.db.Exec(`UPDATE reports SET status = 'dismissed' WHERE blob_hash = $1`, e.hash)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, e.sendSigned("203.0.113.2:1", "csam", e.hash).Code)
+}
+
+// The link a moderator gets is ours, whatever Host the sender claims.
+func TestReports_LinkIsNotFromTheSender(t *testing.T) {
+	e := newPreserveEnv(t)
+	req := httptest.NewRequest(http.MethodPost, "/report", strings.NewReader(reportOf(e.hash, "abuse").Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Host = "evil.example"
+	w := httptest.NewRecorder()
+	e.r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code)
+	var link string
+	require.NoError(t, e.db.QueryRow(`SELECT blob_url FROM reports`).Scan(&link))
+	require.Equal(t, "https://"+adminTestServer+"/"+e.hash, link)
+}
+
 // The totals: signed and unsigned, csam and the rest, each have their own, and
 // a full csam total raises the figure the alert reads.
 func TestReports_TotalsAreCountedApart(t *testing.T) {
@@ -229,8 +289,12 @@ func TestReports_TotalsAreCountedApart(t *testing.T) {
 				if reason == full.reason && !full.unverified {
 					signed = http.StatusTooManyRequests
 				}
-				require.Equal(t, unsigned, e.sendReport("203.0.113.1:1", reportOf(e.hash, reason)).Code, reason)
-				require.Equal(t, signed, e.sendSigned("203.0.113.2:1", reason, e.hash).Code, reason)
+				file := e.hash
+				if reason == "csam" {
+					file = strings.Repeat("cd", 32) // not here, as those of the flood
+				}
+				require.Equal(t, unsigned, e.sendReport("203.0.113.1:1", reportOf(file, reason)).Code, reason)
+				require.Equal(t, signed, e.sendSigned("203.0.113.2:1", reason, file).Code, reason)
 			}
 			want := 0.0
 			if full.reason == "csam" {
@@ -249,7 +313,7 @@ func TestReports_TheFigureRisesWithTheLastOne(t *testing.T) {
 	_, err := e.db.Exec(`DELETE FROM reports WHERE blob_hash = 'h1'`)
 	require.NoError(t, err)
 	metrics.CSAMReportsFull.Set(0)
-	require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.1:1", reportOf(e.hash, "csam")).Code)
+	require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.1:1", reportOf(strings.Repeat("cd", 32), "csam")).Code)
 	require.Equal(t, 1.0, testutil.ToFloat64(metrics.CSAMReportsFull))
 }
 

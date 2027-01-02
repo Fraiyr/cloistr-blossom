@@ -135,7 +135,7 @@ func TestRewrapDEKs_ConcurrentChangeIsNotOverwritten(t *testing.T) {
 	database, _ := encryptedBlobFixture(t, testKeyA, hash, []byte("data"))
 
 	report := &RewrapReport{}
-	err := writeRewrapped(ctx, database, []rewrapRow{{hash: hash, wrapped: "not what is stored", rewrapped: "x"}}, report)
+	err := writeRewrapped(ctx, database, "blobs", []rewrapRow{{hash: hash, wrapped: "not what is stored", rewrapped: "x"}}, report)
 	if err != nil {
 		t.Fatalf("writeRewrapped: %v", err)
 	}
@@ -144,5 +144,31 @@ func TestRewrapDEKs_ConcurrentChangeIsNotOverwritten(t *testing.T) {
 	}
 	if storedDEKs(t, database)[hash] == "x" {
 		t.Fatal("overwrote a row that changed under it")
+	}
+}
+
+// A delete whose bytes are still there keeps the file's key; a new master key
+// must cover it too, or a report could no longer open the file.
+func TestRewrapDEKs_CoversDeletesNotFinished(t *testing.T) {
+	ctx := context.Background()
+	const hash = "00000000000000000000000000000000000000000000000000000000000000d1"
+	database, _ := encryptedBlobFixture(t, testKeyA, hash, []byte("some bytes"))
+	old := storedDEKs(t, database)[hash]
+	if _, err := database.Exec(`INSERT INTO object_removals (hash, since, token, uploader_pubkey, encryption_mode, encrypted_dek) VALUES ($1, 1, 1, 'p', 'server', $2)`, hash, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(`DELETE FROM blobs`); err != nil {
+		t.Fatal(err)
+	}
+	report, err := RewrapDEKs(ctx, database, mustEncryptor(t, testKeyB, testKeyA), true, 10, zap.NewNop())
+	if err != nil || report.Rewrapped != 1 {
+		t.Fatalf("report %+v, err %v", report, err)
+	}
+	var now string
+	if err := database.QueryRow(`SELECT encrypted_dek FROM object_removals`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	if _, rewrapped, err := mustEncryptor(t, testKeyB).RewrapDEK(now); err != nil || rewrapped {
+		t.Fatalf("the new key alone does not open it: rewrapped=%v err=%v", rewrapped, err)
 	}
 }

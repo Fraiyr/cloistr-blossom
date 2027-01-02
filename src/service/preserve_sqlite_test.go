@@ -202,10 +202,10 @@ func requireDeletesWaitForTheReport(t *testing.T, database *sql.DB, queries *db.
 	// A second report keeps it when the first is dismissed.
 	second, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
 	require.NoError(t, err)
-	require.NoError(t, mod.ReviewReport(ctx, report.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+	require.NoError(t, mod.ReviewReport(ctx, report.ID, "", core.ReportStatusDismissed, core.ReportActionNone, "m"))
 	requireEvidenceIntact(t, database, store, 2)
 	// Dismissed: Alice's delete is carried out now, Bob keeps his file.
-	require.NoError(t, mod.ReviewReport(ctx, second.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+	require.NoError(t, mod.ReviewReport(ctx, second.ID, "", core.ReportStatusDismissed, core.ReportActionNone, "m"))
 	requireEvidenceIntact(t, database, store, 1)
 	require.True(t, served())
 	_, err = blobs.DeleteReference(ctx, rmBob, rmHash)
@@ -256,6 +256,44 @@ func TestHeldDeletion_OperatorLimit(t *testing.T) {
 	}
 }
 
+// The limit counts from the newest undecided report: one that came a day before
+// the old ones are due has its own full time.
+func TestHeldDeletion_LimitCountsFromTheNewestReport(t *testing.T) {
+	database, queries, store, blobs := removalEnv(t)
+	blobs.(*blobService).setUndecidedReportLimit(24 * time.Hour)
+	ctx := context.Background()
+	_, err := saveRm(ctx, blobs, rmAlice)
+	require.NoError(t, err)
+	mod, err := NewModerationService(queries, blobs, nil, zap.NewNop())
+	require.NoError(t, err)
+	_, err = mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "old")
+	require.NoError(t, err)
+	_, err = blobs.DeleteReference(ctx, rmAlice, rmHash)
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE reports SET created_at = created_at - 200000`)
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE blob_references SET deleted_at = deleted_at - 200000`)
+	require.NoError(t, err)
+	_, err = mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "new")
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE reports SET created_at = created_at - 3600 WHERE details = 'new'`)
+	require.NoError(t, err)
+
+	n, err := blobs.CarryOutHeldDeletions(ctx)
+	require.NoError(t, err)
+	require.Zero(t, n)
+	held, err := store.Exists(ctx, rmHash)
+	require.NoError(t, err)
+	require.True(t, held, "the new report is an hour old")
+
+	_, err = database.Exec(`UPDATE reports SET created_at = created_at - 90000 WHERE details = 'new'`)
+	require.NoError(t, err)
+	n, err = blobs.CarryOutHeldDeletions(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	requireNothingLeft(t, database, store, blobs)
+}
+
 // The switch for the operator: hidden from the report on, shown again when it
 // is dismissed.
 func TestReportedFile_HiddenWhileUndecidedIfConfigured(t *testing.T) {
@@ -277,9 +315,9 @@ func TestReportedFile_HiddenWhileUndecidedIfConfigured(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, mod.MarkReportCSAM(ctx, other.ID))
 		require.Equal(t, !hide, visible())
-		require.NoError(t, mod.ReviewReport(ctx, first.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+		require.NoError(t, mod.ReviewReport(ctx, first.ID, "", core.ReportStatusDismissed, core.ReportActionNone, "m"))
 		require.Equal(t, !hide, visible(), "another report is still open")
-		require.NoError(t, mod.ReviewReport(ctx, other.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+		require.NoError(t, mod.ReviewReport(ctx, other.ID, "", core.ReportStatusDismissed, core.ReportActionNone, "m"))
 		require.True(t, visible())
 	}
 }
@@ -431,7 +469,7 @@ func TestOwnerDeletions_AreNotedForTheReport(t *testing.T) {
 	require.NotZero(t, byKey[rmBob].DeletedAt)
 	require.Zero(t, byKey[rmBob].TakenBackAt)
 
-	require.NoError(t, mod.ReviewReport(ctx, report.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+	require.NoError(t, mod.ReviewReport(ctx, report.ID, "", core.ReportStatusDismissed, core.ReportActionNone, "m"))
 	require.Zero(t, countRows(t, database, "taken_back_deletions"), "a dismissed report leaves no trace of the owner")
 }
 
@@ -451,7 +489,7 @@ func TestCleanUp_SparesAnOwnerlessFileWithAnUndecidedReport(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, res.Deleted)
 	requireEvidenceIntact(t, database, store, 0)
-	require.NoError(t, mod.ReviewReport(ctx, report.ID, core.ReportStatusDismissed, core.ReportActionNone, "m"))
+	require.NoError(t, mod.ReviewReport(ctx, report.ID, "", core.ReportStatusDismissed, core.ReportActionNone, "m"))
 	res, err = gc.deleteOwnerless(ctx, 10)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, res.Deleted)

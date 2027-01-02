@@ -22,7 +22,8 @@ type RewrapReport struct {
 }
 
 // RewrapDEKs moves every server-encrypted blob's DEK onto enc's current master
-// key, reading it with any of enc's keys. Only blobs.encrypted_dek changes; the
+// key, reading it with any of enc's keys. Only encrypted_dek changes, in
+// blobs and in the notes of deletes whose bytes are not gone yet; the
 // stored bytes are encrypted with the DEK itself and stay as they are.
 //
 // With apply false nothing is written: each DEK is unwrapped and counted. With
@@ -38,15 +39,24 @@ func RewrapDEKs(ctx context.Context, database *sql.DB, enc *encryption.Encryptor
 		batchSize = 500
 	}
 	report := &RewrapReport{}
+	// A delete whose bytes are not gone yet keeps the file's key until they are.
+	for _, table := range []string{"blobs", "object_removals"} {
+		if err := rewrapTable(ctx, database, table, enc, apply, batchSize, log, report); err != nil {
+			return report, err
+		}
+	}
+	return report, nil
+}
 
+func rewrapTable(ctx context.Context, database *sql.DB, table string, enc *encryption.Encryptor, apply bool, batchSize int, log *zap.Logger, report *RewrapReport) error {
 	after := ""
 	for {
 		rows, err := database.QueryContext(ctx,
-			`SELECT hash, encrypted_dek FROM blobs
+			`SELECT hash, encrypted_dek FROM `+table+`
 			 WHERE encryption_mode = 'server' AND hash > $1
 			 ORDER BY hash LIMIT $2`, after, batchSize)
 		if err != nil {
-			return report, fmt.Errorf("read blobs after %q: %w", after, err)
+			return fmt.Errorf("read blobs after %q: %w", after, err)
 		}
 		var batch []rewrapRow
 		for rows.Next() {
@@ -54,17 +64,17 @@ func RewrapDEKs(ctx context.Context, database *sql.DB, enc *encryption.Encryptor
 			var wrapped sql.NullString
 			if err := rows.Scan(&r.hash, &wrapped); err != nil {
 				rows.Close()
-				return report, fmt.Errorf("read blobs: %w", err)
+				return fmt.Errorf("read blobs: %w", err)
 			}
 			r.wrapped = wrapped.String
 			batch = append(batch, r)
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return report, fmt.Errorf("read blobs: %w", err)
+			return fmt.Errorf("read blobs: %w", err)
 		}
 		if len(batch) == 0 {
-			return report, nil
+			return nil
 		}
 		after = batch[len(batch)-1].hash
 
@@ -86,8 +96,8 @@ func RewrapDEKs(ctx context.Context, database *sql.DB, enc *encryption.Encryptor
 		}
 
 		if apply && len(toWrite) > 0 {
-			if err := writeRewrapped(ctx, database, toWrite, report); err != nil {
-				return report, err
+			if err := writeRewrapped(ctx, database, table, toWrite, report); err != nil {
+				return err
 			}
 		}
 		log.Info("rewrap batch done",
@@ -98,14 +108,14 @@ func RewrapDEKs(ctx context.Context, database *sql.DB, enc *encryption.Encryptor
 			zap.Int("failed", len(report.Failed)))
 
 		if len(batch) < batchSize {
-			return report, nil
+			return nil
 		}
 	}
 }
 
 type rewrapRow struct{ hash, wrapped, rewrapped string }
 
-func writeRewrapped(ctx context.Context, database *sql.DB, rows []rewrapRow, report *RewrapReport) error {
+func writeRewrapped(ctx context.Context, database *sql.DB, table string, rows []rewrapRow, report *RewrapReport) error {
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin rewrap batch: %w", err)
@@ -115,7 +125,7 @@ func writeRewrapped(ctx context.Context, database *sql.DB, rows []rewrapRow, rep
 	var changed []string
 	for _, r := range rows {
 		res, err := tx.ExecContext(ctx,
-			`UPDATE blobs SET encrypted_dek = $1
+			`UPDATE `+table+` SET encrypted_dek = $1
 			 WHERE hash = $2 AND encryption_mode = 'server' AND encrypted_dek = $3`,
 			r.rewrapped, r.hash, r.wrapped)
 		if err != nil {

@@ -10,23 +10,77 @@ import (
 	"database/sql"
 )
 
+const addReportNote = `-- name: AddReportNote :exec
+UPDATE reports
+SET details = CASE WHEN COALESCE(details, '') = '' THEN CAST($1 AS TEXT) ELSE details || ' ' || CAST($1 AS TEXT) END
+WHERE id = $2
+`
+
+type AddReportNoteParams struct {
+	Note string
+	ID   int32
+}
+
+func (q *Queries) AddReportNote(ctx context.Context, arg AddReportNoteParams) error {
+	_, err := q.db.ExecContext(ctx, addReportNote, arg.Note, arg.ID)
+	return err
+}
+
+const countCSAMReportsFromAddrSince = `-- name: CountCSAMReportsFromAddrSince :one
+SELECT COUNT(*) FROM reports
+WHERE reporter_addr = $1 AND created_at >= $2 AND reason = 'csam'
+  AND EXISTS(SELECT 1 FROM blobs b WHERE b.hash = reports.blob_hash) = CAST($3 AS BOOLEAN)
+`
+
+type CountCSAMReportsFromAddrSinceParams struct {
+	ReporterAddr sql.NullString
+	CreatedAt    int64
+	FileHere     bool
+}
+
+func (q *Queries) CountCSAMReportsFromAddrSince(ctx context.Context, arg CountCSAMReportsFromAddrSinceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countCSAMReportsFromAddrSince, arg.ReporterAddr, arg.CreatedAt, arg.FileHere)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countLimitedCSAMReportsSince = `-- name: CountLimitedCSAMReportsSince :one
+SELECT COUNT(*) FROM reports
+WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2 AND reason = 'csam'
+  AND EXISTS(SELECT 1 FROM blobs b WHERE b.hash = reports.blob_hash) = CAST($3 AS BOOLEAN)
+`
+
+type CountLimitedCSAMReportsSinceParams struct {
+	Unverified bool
+	CreatedAt  int64
+	FileHere   bool
+}
+
+// csam reports, about files that are here or about files that are not: anybody
+// can make up a hash, so those must not use up the room for the others.
+func (q *Queries) CountLimitedCSAMReportsSince(ctx context.Context, arg CountLimitedCSAMReportsSinceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countLimitedCSAMReportsSince, arg.Unverified, arg.CreatedAt, arg.FileHere)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countLimitedReportsSince = `-- name: CountLimitedReportsSince :one
 SELECT COUNT(*) FROM reports
-WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2
-  AND (reason = 'csam') = CAST($3 AS BOOLEAN)
+WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2 AND reason <> 'csam'
 `
 
 type CountLimitedReportsSinceParams struct {
 	Unverified bool
 	CreatedAt  int64
-	Csam       bool
 }
 
-// Signed and unsigned ones are counted apart, and csam apart from every other
-// kind, so that a flood of one does not close another. Reports the server files
+// Reports of every kind but csam. Signed and unsigned ones are counted apart,
+// so that a flood of one does not close the other. Reports the server files
 // itself have no address.
 func (q *Queries) CountLimitedReportsSince(ctx context.Context, arg CountLimitedReportsSinceParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countLimitedReportsSince, arg.Unverified, arg.CreatedAt, arg.Csam)
+	row := q.db.QueryRowContext(ctx, countLimitedReportsSince, arg.Unverified, arg.CreatedAt)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -34,18 +88,16 @@ func (q *Queries) CountLimitedReportsSince(ctx context.Context, arg CountLimited
 
 const countReportsFromAddrSince = `-- name: CountReportsFromAddrSince :one
 SELECT COUNT(*) FROM reports
-WHERE reporter_addr = $1 AND created_at >= $2
-  AND (reason = 'csam') = CAST($3 AS BOOLEAN)
+WHERE reporter_addr = $1 AND created_at >= $2 AND reason <> 'csam'
 `
 
 type CountReportsFromAddrSinceParams struct {
 	ReporterAddr sql.NullString
 	CreatedAt    int64
-	Csam         bool
 }
 
 func (q *Queries) CountReportsFromAddrSince(ctx context.Context, arg CountReportsFromAddrSinceParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countReportsFromAddrSince, arg.ReporterAddr, arg.CreatedAt, arg.Csam)
+	row := q.db.QueryRowContext(ctx, countReportsFromAddrSince, arg.ReporterAddr, arg.CreatedAt)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -411,7 +463,8 @@ func (q *Queries) ListAllReports(ctx context.Context, arg ListAllReportsParams) 
 
 const listCSAMAlerts = `-- name: ListCSAMAlerts :many
 SELECT id, status, created_at, reviewed_at, hold_set_at,
-       EXISTS(SELECT 1 FROM blobs b WHERE b.hash = lower(reports.blob_hash)) AS has_file
+       EXISTS(SELECT 1 FROM blobs b WHERE b.hash = lower(reports.blob_hash)) AS has_file,
+       CAST(uploader_pubkey IS NOT NULL AS BOOLEAN) AS was_here
 FROM reports
 WHERE (reason = 'csam' AND status = 'pending')
    OR (status = 'preserved' AND reviewed_at > $1)
@@ -426,6 +479,7 @@ type ListCSAMAlertsRow struct {
 	ReviewedAt sql.NullInt64
 	HoldSetAt  sql.NullInt64
 	HasFile    bool
+	WasHere    bool
 }
 
 // Reports somebody must know about: open ones, and those preserved since $1.
@@ -445,6 +499,7 @@ func (q *Queries) ListCSAMAlerts(ctx context.Context, reviewedAt sql.NullInt64) 
 			&i.ReviewedAt,
 			&i.HoldSetAt,
 			&i.HasFile,
+			&i.WasHere,
 		); err != nil {
 			return nil, err
 		}
@@ -638,6 +693,32 @@ func (q *Queries) MarkReportCSAM(ctx context.Context, id int32) (int64, error) {
 	return result.RowsAffected()
 }
 
+const noteReportedFile = `-- name: NoteReportedFile :exec
+UPDATE reports
+SET uploader_pubkey = $2, uploaded_at = $3, blob_size = $4, blob_type = $5
+WHERE id = $1 AND uploader_pubkey IS NULL
+`
+
+type NoteReportedFileParams struct {
+	ID             int32
+	UploaderPubkey sql.NullString
+	UploadedAt     sql.NullInt64
+	BlobSize       sql.NullInt64
+	BlobType       sql.NullString
+}
+
+// The same from what was known before the record was deleted.
+func (q *Queries) NoteReportedFile(ctx context.Context, arg NoteReportedFileParams) error {
+	_, err := q.db.ExecContext(ctx, noteReportedFile,
+		arg.ID,
+		arg.UploaderPubkey,
+		arg.UploadedAt,
+		arg.BlobSize,
+		arg.BlobType,
+	)
+	return err
+}
+
 const setReportHold = `-- name: SetReportHold :execrows
 UPDATE reports
 SET hold_set_at = $2, hold_set_by = $3
@@ -677,7 +758,7 @@ func (q *Queries) SnapshotReportedBlob(ctx context.Context, id int32) error {
 const updateReportStatus = `-- name: UpdateReportStatus :execrows
 UPDATE reports
 SET status = $1, action_taken = $2, reviewed_by = $3, reviewed_at = $4
-WHERE id = $5 AND status <> 'preserved'
+WHERE id = $5 AND status <> 'preserved' AND (reason = $6 OR CAST($6 AS TEXT) = '')
 `
 
 type UpdateReportStatusParams struct {
@@ -686,9 +767,11 @@ type UpdateReportStatusParams struct {
 	ReviewedBy  sql.NullString
 	ReviewedAt  sql.NullInt64
 	ID          int32
+	Seen        string
 }
 
-// 'preserved' has no way out through the app.
+// 'preserved' has no way out through the app. seen is the category the decision
+// was made for; empty for one that holds for every category.
 func (q *Queries) UpdateReportStatus(ctx context.Context, arg UpdateReportStatusParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, updateReportStatus,
 		arg.Status,
@@ -696,6 +779,7 @@ func (q *Queries) UpdateReportStatus(ctx context.Context, arg UpdateReportStatus
 		arg.ReviewedBy,
 		arg.ReviewedAt,
 		arg.ID,
+		arg.Seen,
 	)
 	if err != nil {
 		return 0, err
