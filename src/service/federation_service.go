@@ -62,6 +62,7 @@ type publishJob struct {
 	blob      *core.Blob
 	eventID   string // Internal event ID for tracking
 	retries   int
+	signed    *nostr.Event // made by the first try, sent again by the next
 }
 
 // NewFederationService creates a new federation service.
@@ -161,19 +162,29 @@ func (s *federationService) PublishBlob(ctx context.Context, blob *core.Blob) er
 		return nil // Not in publish mode
 	}
 
+	event, err := s.signedFileMetadata(blob)
+	if err != nil {
+		return err
+	}
+	return s.publishSigned(ctx, blob, event)
+}
+
+func (s *federationService) signedFileMetadata(blob *core.Blob) (*nostr.Event, error) {
+	event := s.createFileMetadataEvent(blob)
+	if err := event.Sign(s.serverSk); err != nil {
+		return nil, fmt.Errorf("failed to sign event: %w", err)
+	}
+	return &event, nil
+}
+
+// publishSigned sends event to every relay. An error can also mean that a
+// relay took it and its OK was lost (nostr.ErrNoOK), so whoever tries again
+// must send this same event: a newly made one would be there twice.
+func (s *federationService) publishSigned(ctx context.Context, blob *core.Blob, event *nostr.Event) error {
 	if len(s.config.RelayURLs) == 0 {
 		return core.ErrFederationNoRelays
 	}
 
-	// Create kind 1063 event
-	event := s.createFileMetadataEvent(blob)
-
-	// Sign the event
-	if err := event.Sign(s.serverSk); err != nil {
-		return fmt.Errorf("failed to sign event: %w", err)
-	}
-
-	// Publish to all relays
 	var lastErr error
 	published := 0
 	for _, relayURL := range s.config.RelayURLs {
@@ -186,7 +197,7 @@ func (s *federationService) PublishBlob(ctx context.Context, blob *core.Blob) er
 			continue
 		}
 
-		if err := relay.Publish(ctx, event); err != nil {
+		if err := relay.Publish(ctx, *event); err != nil {
 			s.log.Warn("failed to publish to relay",
 				zap.String("own_relay", relayURL),
 				zap.Error(err))
@@ -917,6 +928,18 @@ func (s *federationService) Start(ctx context.Context) error {
 	return nil
 }
 
+// publishJob sends a job's file metadata event, the same one on every try.
+func (s *federationService) publishJob(ctx context.Context, job *publishJob) error {
+	if job.signed == nil {
+		event, err := s.signedFileMetadata(job.blob)
+		if err != nil {
+			return err
+		}
+		job.signed = event
+	}
+	return s.publishSigned(ctx, job.blob, job.signed)
+}
+
 func (s *federationService) publishWorker(ctx context.Context, id int) {
 	defer s.wg.Done()
 
@@ -929,7 +952,7 @@ func (s *federationService) publishWorker(ctx context.Context, id int) {
 		case <-s.stopCh:
 			return
 		case job := <-s.publishQueue:
-			if err := s.PublishBlob(ctx, job.blob); err != nil {
+			if err := s.publishJob(ctx, job); err != nil {
 				s.log.Error("publish failed",
 					zap.String("hash", job.blob.Sha256),
 					zap.Error(err))
