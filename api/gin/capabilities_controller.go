@@ -138,7 +138,7 @@ func buildCapabilities(services core.Services, conf *config.Config, adminPubkey 
 		BatchOperations:   services != nil && services.Batch() != nil,
 		WebSocketNotify:   services != nil && services.Notifications() != nil,
 		Federation:        services != nil && services.Federation() != nil && services.Federation().IsEnabled(),
-		ContentModeration: services != nil && services.AIModeration() != nil,
+		ContentModeration: services != nil && services.AIModeration() != nil && services.AIModeration().IsEnabled(),
 		IPFS:              conf.IPFS.Enabled,
 		Torrent:           true, // Torrent generation always available
 		MediaMirror:       services != nil && services.MediaMirror() != nil && services.MediaMirror().IsEnabled(),

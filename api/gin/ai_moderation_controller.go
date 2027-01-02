@@ -173,7 +173,8 @@ func (c *AIModerationController) GetProviders(ctx *gin.Context) {
 // ScanBlob manually triggers a scan of an existing blob.
 // POST /admin/ai-moderation/scan/:hash
 func (c *AIModerationController) ScanBlob(ctx *gin.Context) {
-	if c.aiMod == nil {
+	// Switched off, the queue has no worker: "scan queued" would be untrue.
+	if c.aiMod == nil || !c.aiMod.IsEnabled() {
 		clerrors.NotFound(clerrors.CodeResourceNotFound, "AI moderation not enabled").Abort(ctx)
 		return
 	}

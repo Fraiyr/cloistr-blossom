@@ -560,6 +560,16 @@ func TestScanBlob(t *testing.T) {
 	assert.Equal(t, "queue-123", response["queue_id"])
 }
 
+// Switched off, no worker reads the queue. The answer was "scan queued".
+func TestScanBlob_SwitchedOffQueuesNothing(t *testing.T) {
+	aiMod := newMockAIModerationService()
+	aiMod.enabled = false
+	w := httptest.NewRecorder()
+	setupAIModerationRouter(aiMod).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/admin/ai-moderation/scan/testhash", nil))
+	assert.Equal(t, http.StatusNotFound, w.Code)
+	assert.NotContains(t, w.Body.String(), "queued")
+}
+
 // TestScanBlob_MissingHash tests ScanBlob with missing hash
 func TestScanBlob_MissingHash(t *testing.T) {
 	aiMod := newMockAIModerationService()

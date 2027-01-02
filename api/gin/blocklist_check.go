@@ -33,3 +33,12 @@ func refuseBlockedUploader(ctx *gin.Context, moderation core.ModerationService, 
 	}
 	return false
 }
+
+// refuseBlockedKey is refuseBlockedUploader for the routes that add to a stored
+// file: conversion, subtitles, pin and torrent. It runs after
+// nostrAuthMiddleware.
+func refuseBlockedKey(services core.Services) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		refuseBlockedUploader(ctx, services.Moderation(), ctx.GetString(ctxPubkey))
+	}
+}

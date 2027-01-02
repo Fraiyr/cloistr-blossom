@@ -237,6 +237,8 @@ at `GET /<sha256>` like anything else.
 | GET | `/:hash/subtitles` | No | List all subtitle tracks |
 | DELETE | `/:hash/subtitles/:lang` | Yes | Remove subtitle track |
 
+A key on the blocklist gets 403 on `PUT /:hash/subtitles/:lang` and on `POST` to `/:hash/transcode`, `/:hash/pin` and `/:hash/torrent`, also for its own files (503 if the blocklist cannot be read). It may still delete.
+
 **Query parameters for PUT:**
 - `label` - Display name
 - `default=true` - Set as default
@@ -334,7 +336,7 @@ Server discovery and feature advertisement at `/.well-known/blossom`.
     "batch_operations": true,
     "websocket_notify": true,
     "federation": true,
-    "content_moderation": true,
+    "content_moderation": false,
     "ipfs": true,
     "torrent": true
   },
@@ -520,6 +522,8 @@ HEAD, PATCH and DELETE take the same signed upload token as the creating POST an
 **Limits:** 50 upload, 100 download/delete, 500MB total upload
 
 ### AI Content Moderation (Admin)
+
+**Not in use:** no scanner is connected and the code switches it off, so nothing is scanned. `/.well-known/blossom` says `content_moderation: false`, the quarantine list stays empty, and a manual scan answers 404.
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|

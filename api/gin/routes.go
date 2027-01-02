@@ -147,6 +147,9 @@ func SetupRoutes(
 	// file gets the same 404 as for any missing one.
 	refuseRemoved := refuseRemovedHash(services)
 	refuseMissing := refuseMissingFile(services)
+	// A banned key may not add to a file it still owns. It may still remove
+	// things, as it may delete the file itself.
+	refuseBlocked := refuseBlockedKey(services)
 
 	// Thumbnail generation endpoint
 	r.GET(
@@ -160,6 +163,7 @@ func SetupRoutes(
 		"/:hash/transcode",
 		nostrAuthMiddleware("upload", log),
 		refuseRemoved,
+		refuseBlocked,
 		ownerOnly(services),
 		startTranscode(services),
 	)
@@ -201,6 +205,7 @@ func SetupRoutes(
 		"/:hash/pin",
 		nostrAuthMiddleware("upload", log),
 		refuseRemoved,
+		refuseBlocked,
 		stewardOnly(services),
 		pinBlob(services),
 	)
@@ -222,6 +227,7 @@ func SetupRoutes(
 		"/:hash/subtitles/:lang",
 		nostrAuthMiddleware("upload", log),
 		refuseRemoved,
+		refuseBlocked,
 		stewardOnly(services),
 		addSubtitle(services),
 	)
@@ -248,6 +254,7 @@ func SetupRoutes(
 		"/:hash/torrent",
 		nostrAuthMiddleware("upload", log),
 		refuseRemoved,
+		refuseBlocked,
 		stewardOnly(services),
 		generateTorrent(services, cdnBaseUrl),
 	)

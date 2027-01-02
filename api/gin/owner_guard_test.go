@@ -78,3 +78,39 @@ func TestSteward_AStrangerWhoUploadsTheSameBytesChangesNothingForOthers(t *testi
 	}
 	require.NotEqual(t, http.StatusForbidden, e.as(stranger, "upload", http.MethodPost, "/"+e.hash+"/transcode", nil).Code, "conversion stays with every owner")
 }
+
+// A banned key could not upload, but could still add to a file it owns. It may
+// still take things away, as it may delete the file itself.
+func TestBlockedKey_MayNotAddToAFileItOwns(t *testing.T) {
+	e := newPreserveEnv(t)
+	const vtt = "WEBVTT\n\n00:00.000 --> 00:01.000\nhello\n"
+	require.Equal(t, http.StatusOK, e.as(e.alice, "upload", http.MethodPut, "/"+e.hash+"/subtitles/en", []byte(vtt)).Code)
+	pk, err := nostr.GetPublicKey(e.alice)
+	require.NoError(t, err)
+	w := e.call(http.MethodPost, "/admin/api/blocklist", map[string]string{"pubkey": pk, "reason": "abuse"})
+	require.Less(t, w.Code, 300, w.Body.String())
+
+	added := 0
+	for _, rt := range e.paths {
+		if rt[0] != http.MethodPut && rt[0] != http.MethodPost {
+			continue
+		}
+		added++
+		path := strings.NewReplacer(":hash", e.hash, ":lang", "de").Replace(rt[1])
+		got := e.as(e.alice, "upload", rt[0], path, []byte(vtt))
+		require.Equal(t, http.StatusForbidden, got.Code, "%s %s: %s", rt[0], rt[1], got.Body)
+		require.Contains(t, got.Body.String(), blockedUploaderMessage, "%s %s", rt[0], rt[1])
+	}
+	require.Equal(t, 4, added)
+	require.Equal(t, http.StatusNotFound, e.call(http.MethodGet, "/"+e.hash+"/subtitles/de", nil).Code)
+	require.Equal(t, http.StatusOK, e.as(e.alice, "delete", http.MethodDelete, "/"+e.hash+"/subtitles/en", nil).Code)
+	require.Equal(t, http.StatusOK, e.as(e.alice, "delete", http.MethodDelete, "/"+e.hash, nil).Code)
+}
+
+// The scanner is switched off in code, yet the server said it was there.
+func TestAIModeration_NotAdvertisedWhileItCannotRun(t *testing.T) {
+	e := newPreserveEnv(t)
+	w := e.call(http.MethodGet, "/.well-known/blossom", nil)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"content_moderation":false`)
+}
