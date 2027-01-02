@@ -459,6 +459,10 @@ log_level: "TRACE"
 # Address where server will be listening.
 api_addr: "0.0.0.0:8000"
 
+# Address of the inside pages: /metrics, /pins and /ws/status. They are not
+# served on api_addr. Never lead a public route here. Default 0.0.0.0:9090.
+# internal_addr: "0.0.0.0:9090"
+
 # URL that will be used as the base for the URL to serve files.
 #
 # This setting is meant to be tweaked if you are running the server

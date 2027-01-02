@@ -195,7 +195,7 @@ func (h *WebSocketHandler) handleClientMessage(pubkey string, msg []byte) {
 	}
 }
 
-// wsStatus handles GET /ws/status
+// wsStatus handles GET /ws/status (inside port only)
 // Returns WebSocket connection statistics.
 func (h *WebSocketHandler) wsStatus() gin.HandlerFunc {
 	return func(ctx *gin.Context) {
@@ -215,7 +215,4 @@ const wsAuthAction = "subscribe"
 // the auth event; nothing publishes notifications yet, so none exists.
 func RegisterWebSocketRoutes(r *gin.Engine, handler *WebSocketHandler, authMiddleware gin.HandlerFunc) {
 	r.GET("/ws", authMiddleware, handler.wsConnect())
-
-	// Status endpoint
-	r.GET("/ws/status", handler.wsStatus())
 }

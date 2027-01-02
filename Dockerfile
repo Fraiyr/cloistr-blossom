@@ -35,5 +35,5 @@ COPY --from=builder /go/src/app/db/migrations /app/db/migrations
 RUN mkdir -p /data/blobs /data/db
 
 WORKDIR /app
-EXPOSE 8000/tcp
+EXPOSE 8000/tcp 9090/tcp
 CMD ["/usr/local/bin/blossom"]

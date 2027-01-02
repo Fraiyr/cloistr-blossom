@@ -61,7 +61,12 @@ func NewDBWithConfig(cfg DBConfig, migrationsPath string) (*sql.DB, error) {
 		Dir: migrationDir,
 	}
 	before := countOwnerless(dbi)
-	_, err = migrate.Exec(dbi, dialect, migrations, migrate.Up)
+	// A database may already hold changes of a newer version: after going back
+	// to this one, or when an old pod restarts during a release. Without
+	// IgnoreUnknown the server would refuse to start then. It is safe only as
+	// long as migrations add and never drop or rename what a version before
+	// them uses.
+	_, err = migrate.MigrationSet{IgnoreUnknown: true}.Exec(dbi, dialect, migrations, migrate.Up)
 	if err != nil {
 		dbi.Close()
 		return nil, fmt.Errorf("run migrations: %w", err)

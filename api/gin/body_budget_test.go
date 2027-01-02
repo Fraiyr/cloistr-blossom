@@ -246,6 +246,7 @@ func TestTimeLimitEndsWithTheBody(t *testing.T) {
 		res.Body.Close()
 		return res.StatusCode
 	}
+	require.Equal(t, http.StatusOK, put(http.NoBody), "an empty body, e.g. a repeated last step of a resumable upload")
 	require.Equal(t, http.StatusOK, put(bytes.NewReader([]byte("hello"))))
 	// A MultiReader has no known length: the limit is found while reading.
 	require.Equal(t, http.StatusOK, put(io.MultiReader(bytes.NewReader([]byte("hello")))))

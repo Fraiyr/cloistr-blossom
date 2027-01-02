@@ -462,6 +462,9 @@ type Config struct {
 	DbPath             string              `yaml:"db_path"`
 	LogLevel           string              `yaml:"log_level"`
 	ApiAddr            string              `yaml:"api_addr"`
+	// InternalAddr serves /metrics and the other pages for the cluster's own
+	// operators. No Service port or route for the public may lead to it.
+	InternalAddr string `yaml:"internal_addr"`
 	CdnUrl             string              `yaml:"cdn_url"`
 	AdminPubkey        string              `yaml:"admin_pubkey"`
 	MaxUploadSizeBytes int                 `yaml:"max_upload_size_bytes"`
@@ -526,6 +529,9 @@ func (c *Config) applyDefaults() {
 			"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
 			"::1/128", "fc00::/7",
 		}
+	}
+	if c.InternalAddr == "" {
+		c.InternalAddr = "0.0.0.0:9090"
 	}
 	if c.ClientIPHeader == "" {
 		c.ClientIPHeader = "X-Real-IP"

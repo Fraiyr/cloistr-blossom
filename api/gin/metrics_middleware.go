@@ -1,12 +1,19 @@
 package gin
 
 import (
+	"net/http"
 	"strconv"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/metrics"
+	"github.com/gin-gonic/gin"
 )
+
+// knownMethods: any other method is the caller's own text.
+var knownMethods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodPost: true, http.MethodPut: true,
+	http.MethodPatch: true, http.MethodDelete: true, http.MethodOptions: true,
+}
 
 // MetricsMiddleware records request metrics for Prometheus.
 func MetricsMiddleware() gin.HandlerFunc {
@@ -14,7 +21,13 @@ func MetricsMiddleware() gin.HandlerFunc {
 		start := time.Now()
 		path := c.FullPath()
 		if path == "" {
-			path = c.Request.URL.Path
+			// Never the path itself: a caller could store any text, and any
+			// number of series, in the metrics.
+			path = "unmatched"
+		}
+		method := c.Request.Method
+		if !knownMethods[method] {
+			method = "other"
 		}
 
 		// Process request
@@ -24,8 +37,8 @@ func MetricsMiddleware() gin.HandlerFunc {
 		status := strconv.Itoa(c.Writer.Status())
 		duration := time.Since(start).Seconds()
 
-		metrics.RequestsTotal.WithLabelValues(c.Request.Method, path, status).Inc()
-		metrics.RequestDuration.WithLabelValues(c.Request.Method, path).Observe(duration)
+		metrics.RequestsTotal.WithLabelValues(method, path, status).Inc()
+		metrics.RequestDuration.WithLabelValues(method, path).Observe(duration)
 
 		// Record errors
 		if c.Writer.Status() >= 400 {

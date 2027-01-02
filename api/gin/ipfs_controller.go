@@ -143,7 +143,7 @@ func getPinStatus(
 	}
 }
 
-// listPins handles GET /pins to list all IPFS pins.
+// listPins handles GET /pins to list all IPFS pins (inside port only).
 func listPins(
 	services core.Services,
 ) gin.HandlerFunc {

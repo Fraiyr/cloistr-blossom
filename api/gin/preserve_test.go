@@ -359,19 +359,19 @@ func TestPreserve_UnreadableRemovedListServesNothing(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, e.call(http.MethodGet, "/"+e.hash+"?thumbnail=small", nil).Code, "cached variant")
 }
 
-func TestPreserve_AlertCarriesTheReportIDOnly(t *testing.T) {
+func TestPreserve_AlertCountsAndNamesNothing(t *testing.T) {
 	e := newPreserveEnv(t)
 	id := e.report(e.hash, "csam")
-	body := e.call(http.MethodGet, "/metrics", nil).Body.String()
+	body := insideGet("/metrics", nil).Body.String()
 	require.Contains(t, body, "blossom_csam_reports_pending 1\n")
-	require.Contains(t, body, fmt.Sprintf(`blossom_csam_report_pending{report_id="%d"} 1`, id))
+	require.NotContains(t, body, "report_id")
 	require.Regexp(t, `blossom_csam_reports_refreshed_timestamp_seconds [1-9]`, body)
 	require.NotContains(t, body, e.hash)
 	require.Equal(t, http.StatusOK, e.act(id, "removed").Code)
-	body = e.call(http.MethodGet, "/metrics", nil).Body.String()
-	require.Contains(t, body, fmt.Sprintf(`blossom_report_preserved_timestamp_seconds{file="kept",report_id="%d"}`, id))
+	body = insideGet("/metrics", nil).Body.String()
+	require.Contains(t, body, "blossom_reports_preserved_last_day{file=\"kept\"} 1\n")
 	require.Contains(t, body, "blossom_csam_reports_pending 0\n")
-	require.NotContains(t, body, fmt.Sprintf(`blossom_csam_report_pending{report_id="%d"}`, id))
+	require.NotContains(t, body, "report_id")
 	require.NotContains(t, body, e.hash)
 }
 
