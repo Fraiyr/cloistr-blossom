@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/membudget"
 	"io"
 	"net/http"
 	"os"
@@ -16,10 +15,12 @@ import (
 	"strings"
 	"time"
 
+	clerrors "git.aegis-hq.xyz/coldforge/cloistr-common/errors"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/membudget"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/metrics"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/pkg/mimetypes"
@@ -155,8 +156,13 @@ func (h *TusHandler) tusCreate() gin.HandlerFunc {
 		// Check quota
 		if h.quotaService != nil {
 			if err := h.quotaService.CheckQuota(ctx, pubkey.(string), uploadLength); err != nil {
-				ctx.Header("Content-Type", "text/plain")
-				ctx.String(http.StatusForbidden, "quota exceeded")
+				switch {
+				case abortOnFullStorage(ctx, err):
+				case errors.Is(err, core.ErrUserBanned):
+					clerrors.Forbidden(clerrors.CodeAccessDenied, "user is banned").Abort(ctx)
+				default:
+					clerrors.InternalError(clerrors.CodeInternalError, "failed to check quota").Abort(ctx)
+				}
 				return
 			}
 		}

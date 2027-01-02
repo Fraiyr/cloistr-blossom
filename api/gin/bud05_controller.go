@@ -129,10 +129,7 @@ func uploadMedia(
 		// Check quota for the user
 		if pubkey != "" {
 			if err := services.Quota().CheckQuota(ctx.Request.Context(), pubkey, int64(len(result.Data))); err != nil {
-				if errors.Is(err, core.ErrQuotaExceeded) {
-					// Preserve 402 Payment Required: clients use this to trigger
-					// the BUD-07 payment/upgrade flow.
-					clerrors.New(clerrors.CodeQuotaExceeded, "storage quota exceeded", http.StatusPaymentRequired).Abort(ctx)
+				if abortOnFullStorage(ctx, err) {
 					return
 				}
 				if errors.Is(err, core.ErrUserBanned) {

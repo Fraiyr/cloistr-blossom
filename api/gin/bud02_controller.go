@@ -96,7 +96,7 @@ func uploadBlob(
 				abortLookupUnavailable(ctx)
 				return
 			}
-			if abortOnScreenRefusal(ctx, err) {
+			if abortOnScreenRefusal(ctx, err) || abortOnFullStorage(ctx, err) {
 				return
 			}
 			clerrors.BadRequest(clerrors.CodeUploadFailed, err.Error()).Abort(ctx)
@@ -276,6 +276,17 @@ func abortOnScreenRefusal(ctx *gin.Context, err error) bool {
 	default:
 		return false
 	}
+	return true
+}
+
+// abortOnFullStorage answers 402 QUOTA_EXCEEDED when the account has no room
+// for the file, and reports whether it did. Every upload path answers this
+// way, so an app can tell its user that their storage is full.
+func abortOnFullStorage(ctx *gin.Context, err error) bool {
+	if !errors.Is(err, core.ErrQuotaExceeded) {
+		return false
+	}
+	clerrors.New(clerrors.CodeQuotaExceeded, core.ErrQuotaExceeded.Error(), http.StatusPaymentRequired).Abort(ctx)
 	return true
 }
 

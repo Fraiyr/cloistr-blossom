@@ -360,6 +360,18 @@ FFmpeg), `chunked_upload` (the `/upload/chunked` routes are not registered), `fe
 `cdn` and `media_mirror`. Payments (BUD-07) are not advertised. Resumable uploads via tus are on. Read
 the live `GET /.well-known/blossom` rather than this example to learn what a server supports.
 
+### Partial downloads
+
+`GET /:hash` answers a `Range` request with `206` and streams the file, except for a file the **server**
+encrypted: that is every upload without `X-Encryption: e2e` while `encryption.enabled` is on, as in
+production. Seeking in such a file does not work yet: `Range` is ignored and the whole file is sent.
+
+### When an account's storage is full
+
+Every upload path (`PUT /upload`, `/media`, `/mirror`, `POST /files`, `POST /batch/upload`) answers
+`402` with `{"code": "QUOTA_EXCEEDED", "message": "storage quota exceeded"}`. Go by the code, not the
+status or the words: a payment request (BUD-07) is a `402` too, with the code `PAYMENT_REQUIRED`.
+
 ### BUD-07 Payments
 
 Paid uploads via Lightning Network (BOLT-11) or Cashu (ecash).

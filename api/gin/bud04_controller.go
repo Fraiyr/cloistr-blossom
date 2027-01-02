@@ -110,6 +110,9 @@ func mirrorBlob(
 				abortDownloadsBusy(ctx)
 				return
 			}
+			if abortOnFullStorage(ctx, err) {
+				return
+			}
 			clerrors.BadRequest(clerrors.CodeInvalidInput, err.Error()).Abort(ctx)
 			return
 		}

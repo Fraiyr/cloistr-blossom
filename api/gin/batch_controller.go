@@ -124,6 +124,9 @@ func (c *BatchController) BatchUpload(ctx *gin.Context) {
 
 	// Process upload
 	response, err := c.batch.Upload(ctx.Request.Context(), req)
+	if abortOnFullStorage(ctx, err) {
+		return
+	}
 	if err != nil {
 		clerrors.InternalError(clerrors.CodeInternalError, err.Error()).Abort(ctx)
 		return
