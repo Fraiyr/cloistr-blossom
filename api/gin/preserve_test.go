@@ -22,6 +22,7 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 // A csam report is evidence: acting on it hides the file from everyone and
@@ -42,7 +43,13 @@ type preserveEnv struct {
 
 func newPreserveEnv(t *testing.T) *preserveEnv {
 	t.Helper()
+	return newPreserveEnvLogging(t, nil)
+}
+
+func newPreserveEnvLogging(t *testing.T, log *zap.Logger) *preserveEnv {
+	t.Helper()
 	env := newAdminEnv(t)
+	env.log = log
 	engine, database := env.server()
 	var picture bytes.Buffer
 	require.NoError(t, png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 400, 400))))

@@ -364,6 +364,10 @@ the live `GET /.well-known/blossom` rather than this example to learn what a ser
 
 Paid uploads via Lightning Network (BOLT-11) or Cashu (ecash).
 
+**Cashu is not ready, and the server refuses to start with it on.** The client asks the mint that the
+token itself names, so anybody running a mint could upload for free, and it never swaps a token's proofs,
+so the sender keeps the money.
+
 **Headers for payment request (402 response):**
 | Header | Description |
 |--------|-------------|
@@ -789,6 +793,10 @@ Skipping step 1 also works, but while step 2 rolls out, pods still on the old ke
 ## Prometheus Metrics
 
 `/metrics`, `/pins` and `/ws/status` are served on a port of their own (`internal_addr`, default 9090), never on the public one. Metrics carry counts and route names only: no report number, no key, no hash, no text from a request.
+
+Logs are JSON lines cleaned by cloistr-common's `logsafe`: keys and hashes are cut to 8 characters, addresses
+to their network, and names, paths, queries and tokens are never written. The access line (`"msg":"request"`)
+has `status`, `method`, `route` (the pattern, such as `/:hash`), `client_net`, `size` and `latency`.
 
 - `cloistr_blossom_requests_total{method,path,status}`
 - `cloistr_blossom_uploads_total{status,encryption}`

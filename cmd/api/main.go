@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	_ "github.com/lib/pq"
 	_ "github.com/mattn/go-sqlite3"
 	"go.uber.org/zap"
@@ -18,7 +19,6 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/db"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/cache"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/metrics"
-	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/redact"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/pkg/config"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/pkg/logging"
@@ -26,6 +26,10 @@ import (
 )
 
 func main() {
+	logging.CatchStandardLog()
+	if os.Getenv(gin.EnvGinMode) == "" {
+		gin.SetMode(gin.ReleaseMode) // debug mode prints paths past the logger
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -36,7 +40,7 @@ func main() {
 
 	logger, err := logging.NewLog(conf.LogLevel)
 	if err != nil {
-		log.Fatalf("new logger: %v", err)
+		logger.Warn("log_level not understood", zap.Error(err))
 	}
 
 	// Initialize cache (optional Redis/Dragonfly, falls back to in-memory)
@@ -44,10 +48,10 @@ func main() {
 	if conf.Cache.URL != "" {
 		redisCache, err := cache.NewRedisCache(conf.Cache.URL, "blossom:")
 		if err != nil {
-			logger.Warn("failed to connect to cache " + redact.URL(conf.Cache.URL) + ", using in-memory fallback: " + redact.Err(err).Error())
+			logger.Warn("failed to connect to the cache, using memory instead", zap.Error(err))
 			appCache = cache.NewMemoryCache(100 * 1024 * 1024)
 		} else {
-			logger.Info("connected to cache: " + redact.URL(conf.Cache.URL))
+			logger.Info("connected to the cache")
 			appCache = redisCache
 		}
 	}
@@ -114,12 +118,12 @@ func main() {
 	stop, stopNotify := signal.NotifyContext(ctx, syscall.SIGTERM, os.Interrupt)
 	defer stopNotify()
 	go func() {
-		inside := ginApi.NewHTTPServer(conf.InternalAddr, ginApi.SetupInsideRoutes(services, logger))
+		inside := ginApi.NewHTTPServer(conf.InternalAddr, ginApi.SetupInsideRoutes(services, logger), logger)
 		if err := ginApi.ListenAndServeUntil(stop, inside); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Fatal("inside http server stopped", zap.Error(err))
 		}
 	}()
-	if err := ginApi.ListenAndServeUntil(stop, ginApi.NewHTTPServer(conf.ApiAddr, api)); err != nil {
+	if err := ginApi.ListenAndServeUntil(stop, ginApi.NewHTTPServer(conf.ApiAddr, api, logger)); err != nil {
 		logger.Fatal("http server stopped", zap.Error(err))
 	}
 	logger.Info("http server stopped after running requests finished")

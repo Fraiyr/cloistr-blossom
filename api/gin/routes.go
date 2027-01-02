@@ -2,16 +2,13 @@ package gin
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/gin-contrib/cors"
-	ginzap "github.com/gin-contrib/zap"
 	"github.com/gin-gonic/gin"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/cache"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/ratelimit"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/pkg/config"
-	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/service"
 	"go.uber.org/zap"
 )
 
@@ -36,25 +33,7 @@ func SetupRoutes(
 	// First, so every later middleware's error answers are covered too.
 	r.Use(noStoreOnError())
 
-	// Access logging, with the media mirror's fetch route excluded.
-	//
-	// THIS EXCLUSION IS PART OF THE FEATURE, not a tuning choice. ginzap logs
-	// path, QUERY, and client IP for every request. The mirror carries the
-	// remote image URL in its query string, so leaving it in the access log
-	// would write a line reading "this IP fetched this emoji at this time" for
-	// every image view -- rebuilding, in our own logs, precisely the tracking
-	// that mirroring exists to prevent. Moving the surveillance in-house is
-	// worse than the leak, because then we are the ones doing it.
-	//
-	// The mirror is not unmonitored as a result: the service logs failures
-	// with a reason and no identifiers, and the media_mirror_* Prometheus
-	// metrics carry outcome counts. What is given up is per-request
-	// attribution, which is exactly the thing we do not want to have.
-	r.Use(ginzap.GinzapWithConfig(log, &ginzap.Config{
-		TimeFormat: time.RFC3339,
-		UTC:        true,
-		SkipPaths:  []string{service.MirrorRoutePath},
-	}))
+	r.Use(accessLog(log))
 	r.Use(recoveryMiddleware(log))
 	r.Use(MetricsMiddleware())
 

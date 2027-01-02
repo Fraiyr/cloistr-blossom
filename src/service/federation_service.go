@@ -180,7 +180,7 @@ func (s *federationService) PublishBlob(ctx context.Context, blob *core.Blob) er
 		relay, err := s.getOrConnectRelay(ctx, relayURL)
 		if err != nil {
 			s.log.Warn("failed to connect to relay",
-				zap.String("relay", relayURL),
+				zap.String("own_relay", relayURL),
 				zap.Error(err))
 			lastErr = err
 			continue
@@ -188,7 +188,7 @@ func (s *federationService) PublishBlob(ctx context.Context, blob *core.Blob) er
 
 		if err := relay.Publish(ctx, event); err != nil {
 			s.log.Warn("failed to publish to relay",
-				zap.String("relay", relayURL),
+				zap.String("own_relay", relayURL),
 				zap.Error(err))
 			lastErr = err
 			continue
@@ -325,9 +325,9 @@ func (s *federationService) followRelay(ctx context.Context, relayURL string, wa
 		tryCtx, cancel := context.WithCancel(ctx)
 		events, err := subscribe(tryCtx)
 		if err != nil {
-			s.log.Error("relay subscription failed", zap.String("relay", relayURL), zap.Error(err))
+			s.log.Error("relay subscription failed", zap.String("own_relay", relayURL), zap.Error(err))
 		} else {
-			s.log.Info("subscribed to relay", zap.String("relay", relayURL))
+			s.log.Info("subscribed to relay", zap.String("own_relay", relayURL))
 			for open := true; open; {
 				select {
 				case <-ctx.Done():
@@ -344,7 +344,7 @@ func (s *federationService) followRelay(ctx context.Context, relayURL string, wa
 					}
 				}
 			}
-			s.log.Warn("relay ended the subscription", zap.String("relay", relayURL), zap.Duration("again_in", wait))
+			s.log.Warn("relay ended the subscription", zap.String("own_relay", relayURL), zap.Duration("again_in", wait))
 		}
 		cancel()
 		select {
@@ -633,7 +633,7 @@ func (s *federationService) MirrorBlob(ctx context.Context, hash string) error {
 			lastErr = err
 			s.log.Warn("mirror attempt failed",
 				zap.String("hash", hash),
-				zap.String("url", u.Url),
+				zap.String("from", u.Url),
 				zap.Error(err))
 			continue
 		}

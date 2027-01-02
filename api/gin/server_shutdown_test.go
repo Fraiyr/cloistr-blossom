@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 // A deploy stops the server while uploads are running; they must finish.
@@ -18,7 +19,7 @@ func TestServeUntil_RunningRequestFinishes(t *testing.T) {
 		close(started)
 		<-release
 		_, _ = io.WriteString(w, "stored")
-	}))
+	}), zap.NewNop())
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	ctx, stop := context.WithCancel(context.Background())

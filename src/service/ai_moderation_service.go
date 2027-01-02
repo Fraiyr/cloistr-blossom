@@ -79,7 +79,7 @@ func NewAIModerationService(
 func (s *aiModerationService) RegisterProvider(provider core.AIContentProvider) {
 	s.providers = append(s.providers, provider)
 	s.log.Info("registered AI content provider",
-		zap.String("name", provider.Name()),
+		zap.String("provider", provider.Name()),
 		zap.Strings("mime_types", provider.SupportedMimeTypes()))
 }
 

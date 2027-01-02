@@ -209,7 +209,7 @@ func TestBatchConcurrencyLimit(t *testing.T) {
 }
 
 func TestNewHTTPServer_HasTimeouts(t *testing.T) {
-	s := NewHTTPServer(":0", http.NotFoundHandler())
+	s := NewHTTPServer(":0", http.NotFoundHandler(), zap.NewNop())
 	assert.NotZero(t, s.ReadHeaderTimeout)
 	assert.NotZero(t, s.ReadTimeout)
 	assert.NotZero(t, s.WriteTimeout)

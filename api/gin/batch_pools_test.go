@@ -154,7 +154,7 @@ func TestBandwidth_AbortedBatchDownloadIsCharged(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond, "the aborted stream's bytes were not charged")
 }
 
-// An aborted request skips ginzap's access line, which runs after c.Next();
+// An aborted request skips the access line, which runs after c.Next();
 // the abort log must carry the access fields instead.
 func TestRecovery_AbortedRequestIsLoggedWithAccessFields(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -176,7 +176,7 @@ func TestRecovery_AbortedRequestIsLoggedWithAccessFields(t *testing.T) {
 
 	require.Eventually(t, func() bool { return logs.FilterMessage("response aborted").Len() == 1 }, 2*time.Second, 10*time.Millisecond)
 	fields := logs.FilterMessage("response aborted").All()[0].ContextMap()
-	for _, k := range []string{"status", "size", "ip", "latency", "path", "method"} {
+	for _, k := range []string{"status", "size", "client_net", "latency", "route", "method"} {
 		assert.Contains(t, fields, k)
 	}
 	assert.EqualValues(t, http.StatusOK, fields["status"])

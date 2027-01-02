@@ -12,7 +12,6 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/encryption"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/lightning"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/ratelimit"
-	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/redact"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/storage"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/core"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/pkg/config"
@@ -102,7 +101,7 @@ func New(
 	if conf.IsPlatformMode() {
 		// Platform mode: use unified platform database
 		log.Info("initializing services in platform mode",
-			zap.String("database_url", redact.URL(conf.Platform.DatabaseURL)),
+			zap.String("database_url", conf.Platform.DatabaseURL),
 			zap.String("service_id", conf.Platform.ServiceID))
 
 		platformClient, err = platform.NewClient(platform.Config{
@@ -111,7 +110,7 @@ func New(
 			ServiceID:   conf.Platform.ServiceID,
 		})
 		if err != nil {
-			log.Fatal("failed to initialize platform client", zap.Error(redact.Err(err)))
+			log.Fatal("failed to initialize platform client", zap.Error(err))
 		}
 
 		acrService, err = NewPlatformACRService(platformClient, log)
@@ -336,6 +335,9 @@ func New(
 	log.Info("analytics service initialized")
 
 	// Initialize payment service (BUD-07)
+	if err := paymentsReady(&conf.Payment); err != nil {
+		log.Fatal("refusing to start", zap.Error(err))
+	}
 	var paymentService core.PaymentService
 	if conf.Payment.Enabled {
 		// Initialize Lightning client if configured
@@ -694,7 +696,7 @@ func initStorageBackend(ctx context.Context, conf *config.Config, log *zap.Logge
 
 	case "local", "":
 		log.Info("initializing local storage backend",
-			zap.String("path", conf.Storage.Local.Path))
+			zap.String("dir", conf.Storage.Local.Path))
 
 		return storage.NewLocalStorage(conf.Storage.Local.Path)
 

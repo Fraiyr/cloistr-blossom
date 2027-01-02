@@ -289,7 +289,8 @@ quota:
 #     invoice_memo: "Blossom Upload"
 #     insecure: false                              # Use HTTP instead of HTTPS
 #
-#   # Cashu ecash configuration
+#   # Cashu ecash configuration. NOT READY: the server refuses to start with it
+#   # on (see src/service/payment_ready.go).
 #   cashu:
 #     enabled: true
 #     mint_urls:
@@ -467,7 +468,8 @@ quota:
 #   # owner_pubkey: ""
 
 # Log level, adjust accordingly.
-log_level: "TRACE"
+# debug, info, warn or error
+log_level: "info"
 
 # Address where server will be listening.
 api_addr: "0.0.0.0:8000"

@@ -27,6 +27,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/db"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/encryption"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/pkg/config"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/pkg/logging"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/service"
 )
 
@@ -34,6 +35,7 @@ func main() {
 	configPath := flag.String("config", "config.yml", "server config file")
 	apply := flag.Bool("apply", false, "copy the missing objects (default: dry run)")
 	flag.Parse()
+	logging.CatchStandardLog()
 
 	conf, err := config.NewConfig(*configPath)
 	if err != nil {

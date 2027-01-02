@@ -30,6 +30,8 @@ const adminTestServer = "files.test.invalid"
 
 // adminEnv runs the production router (SetupRoutes) over the real services.
 type adminEnv struct {
+	log *zap.Logger // nil: nothing is logged
+
 	store  string // folder of the last server's object store
 	t      *testing.T
 	sk, pk string
@@ -67,7 +69,10 @@ func (e *adminEnv) serverWith(wrap func(core.Services) core.Services) (*gin.Engi
 	for _, resource := range []string{"UPLOAD", "GET", "LIST"} {
 		conf.AccessControlRules = append(conf.AccessControlRules, config.AccessControlRule{Action: "ALLOW", Pubkey: "ALL", Resource: resource})
 	}
-	log := zap.NewNop()
+	log := e.log
+	if log == nil {
+		log = zap.NewNop()
+	}
 	services := wrap(service.New(ctx, database, db.New(database), conf, nil, log))
 	return SetupRoutes(services, conf.CdnUrl, e.pk, conf, nil, log), database
 }

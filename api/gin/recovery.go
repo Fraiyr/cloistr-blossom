@@ -16,9 +16,9 @@ import (
 // recoveryMiddleware recovers handler panics: it logs them and answers 500.
 // It lets http.ErrAbortHandler through, so net/http drops the connection: a
 // handler that has already sent part of a response uses that to tell the
-// client the response failed, which a normal ending would hide. ginzap's
-// recovery swallowed it and ended such responses normally. It also logs the
-// path only, not the request headers, which carry nostr auth events.
+// client the response failed, which a normal ending would hide. It logs the
+// route only, neither the path nor the request headers, which carry nostr auth
+// events.
 func recoveryMiddleware(log *zap.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
@@ -28,21 +28,14 @@ func recoveryMiddleware(log *zap.Logger) gin.HandlerFunc {
 				return
 			}
 			if r == http.ErrAbortHandler {
-				// The panic skips ginzap's access line, which runs after
+				// The panic skips the access line, which runs after
 				// c.Next(), so this line carries the access fields.
-				log.Warn("response aborted",
-					zap.Int("status", c.Writer.Status()),
-					zap.String("method", c.Request.Method),
-					zap.String("path", c.Request.URL.Path),
-					zap.String("ip", c.ClientIP()),
-					zap.Int("size", c.Writer.Size()),
-					zap.Duration("latency", time.Since(start)),
-					zap.String("errors", c.Errors.String()))
+				log.Warn("response aborted", accessFields(c, start)...)
 				panic(r)
 			}
 			if isBrokenConnection(r) {
 				log.Warn("client connection broken",
-					zap.String("path", c.Request.URL.Path),
+					zap.String("route", routeOf(c)),
 					zap.Any("error", r))
 				c.Abort()
 				return
@@ -50,7 +43,7 @@ func recoveryMiddleware(log *zap.Logger) gin.HandlerFunc {
 			log.Error("[Recovery from panic]",
 				zap.Any("error", r),
 				zap.String("method", c.Request.Method),
-				zap.String("path", c.Request.URL.Path),
+				zap.String("route", routeOf(c)),
 				zap.Stack("stack"))
 			c.AbortWithStatus(http.StatusInternalServerError)
 		}()

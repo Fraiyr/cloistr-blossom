@@ -16,11 +16,10 @@ import (
 	"log"
 	"os"
 
-	"go.uber.org/zap"
-
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/db"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/encryption"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/pkg/config"
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/pkg/logging"
 	"git.aegis-hq.xyz/coldforge/cloistr-blossom/src/service"
 )
 
@@ -29,6 +28,7 @@ func main() {
 	apply := flag.Bool("apply", false, "write the rewrapped DEKs (default: dry run)")
 	batch := flag.Int("batch", 500, "rows per batch")
 	flag.Parse()
+	logging.CatchStandardLog()
 
 	conf, err := config.NewConfig(*configPath)
 	if err != nil {
@@ -61,11 +61,7 @@ func main() {
 	}
 	defer database.Close()
 
-	logger, err := zap.NewProduction()
-	if err != nil {
-		log.Fatalf("logger: %v", err)
-	}
-	defer logger.Sync()
+	logger, _ := logging.NewLog("info")
 
 	report, err := service.RewrapDEKs(context.Background(), database, enc, *apply, *batch, logger)
 	if report == nil {

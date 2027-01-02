@@ -1,39 +1,36 @@
+// Package logging makes the server's logger. Every line goes through
+// cloistr-common's logsafe, which takes out secrets, people's names and
+// addresses, and shortens keys and hashes.
 package logging
 
 import (
+	"io"
+	"log/slog"
+	"os"
+
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-common/logsafe"
+	"git.aegis-hq.xyz/coldforge/cloistr-common/logsafe/zapsafe"
 )
 
-func NewLog(level string) (*zap.Logger, error) {
-	logLevel := zapcore.WarnLevel
+// neverWritten are fields of ours that hold somebody else's words: what a
+// foreign server answered (detail), a websocket client's text (data).
+var neverWritten = []string{"detail", "data"}
 
-	switch level {
-	case "DEBUG":
-		logLevel = zapcore.DebugLevel
-	case "INFO":
-		logLevel = zapcore.InfoLevel
-	}
+// NewLog is the server's logger at level: debug, info, warn or error, empty is
+// info. Any other value is info and an error for the caller to log; the logger
+// can be used either way.
+func NewLog(level string) (*zap.Logger, error) { return New(os.Stderr, level) }
 
-	cfg := zap.Config{
-		Encoding:         "json",
-		Level:            zap.NewAtomicLevelAt(logLevel),
-		OutputPaths:      []string{"stderr"},
-		ErrorOutputPaths: []string{"stderr"},
-		EncoderConfig: zapcore.EncoderConfig{
-			MessageKey: "message",
+// New is NewLog writing to w.
+func New(w io.Writer, level string) (*zap.Logger, error) {
+	l, err := logsafe.Level(level)
+	return zap.New(zapsafe.ZapCore(logsafe.New(w, l, neverWritten...)), zap.AddCaller()), err
+}
 
-			LevelKey:    "level",
-			EncodeLevel: zapcore.CapitalLevelEncoder,
-
-			TimeKey:    "time",
-			EncodeTime: zapcore.ISO8601TimeEncoder,
-
-			CallerKey:    "caller",
-			EncodeCaller: zapcore.ShortCallerEncoder,
-		},
-	}
-	logger, err := cfg.Build()
-
-	return logger, err
+// CatchStandardLog sends what the standard library's log and slog packages
+// write through the same door.
+func CatchStandardLog() {
+	slog.SetDefault(slog.New(logsafe.New(os.Stderr, slog.LevelInfo, neverWritten...)))
 }

@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"go.uber.org/zap"
 )
 
 // NewHTTPServer returns the API's HTTP server with timeouts, so a slow or
@@ -12,8 +14,12 @@ import (
 // are long because uploads (100 MB) and batch archives (500 MB) can take
 // minutes on a slow link; the WebSocket handler clears its deadlines after
 // the upgrade, since a notification feed is meant to stay open.
-func NewHTTPServer(addr string, handler http.Handler) *http.Server {
+//
+// net/http's own complaints name the caller's address, so they go through log.
+func NewHTTPServer(addr string, handler http.Handler, log *zap.Logger) *http.Server {
+	complaints, _ := zap.NewStdLogAt(log, zap.WarnLevel) // fails only for an unknown level
 	return &http.Server{
+		ErrorLog:          complaints,
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,

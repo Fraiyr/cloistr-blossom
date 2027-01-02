@@ -101,7 +101,7 @@ func (s *notificationService) Publish(ctx context.Context, notification *core.No
 	s.log.Debug("notification published",
 		zap.String("pubkey", notification.Pubkey),
 		zap.String("type", string(notification.Type)),
-		zap.Int("recipients", len(channels)))
+		zap.Int("receivers", len(channels)))
 }
 
 // PublishToAll sends a notification to all connected clients.
@@ -130,7 +130,7 @@ func (s *notificationService) PublishToAll(ctx context.Context, notification *co
 
 	s.log.Debug("broadcast notification published",
 		zap.String("type", string(notification.Type)),
-		zap.Int("recipients", len(channels)))
+		zap.Int("receivers", len(channels)))
 }
 
 // GetConnectedClients returns the total number of connected clients.

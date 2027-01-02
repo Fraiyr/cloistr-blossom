@@ -161,7 +161,7 @@ func detectEncoder(ffmpegPath string, hwAccel core.HWAccelConfig, codec core.Vid
 		for _, e := range encoders {
 			if checkEncoderAvailable(ffmpegPath, e.encoder) {
 				log.Info("auto-detected hardware encoder",
-					zap.String("name", e.name),
+					zap.String("encoder_name", e.name),
 					zap.String("encoder", e.encoder),
 					zap.String("codec", string(codec)))
 				return e.encoder
