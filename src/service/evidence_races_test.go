@@ -47,6 +47,7 @@ func TestActionReport_MovedToCSAMMeanwhile(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, core.ReportStatusPreserved, after.Status)
 	require.Equal(t, 1.0, testutil.ToFloat64(metrics.ReportsPreserved.WithLabelValues("gone")))
+	require.Zero(t, testutil.ToFloat64(metrics.ReportsWaitingFileGone), "preserved, no longer waiting")
 }
 
 // A decision made for one category does not close a report that has another.
@@ -199,6 +200,7 @@ func TestReportJustAfterTheBytes_KeepsTheKeyAndReminds(t *testing.T) {
 	report, err := mod.CreateReport(ctx, "", rmHash, "", core.ReportReasonCSAM, "")
 	require.NoError(t, err)
 	require.Equal(t, 1.0, testutil.ToFloat64(metrics.ReportsPreserved.WithLabelValues("gone")))
+	require.Equal(t, 1.0, testutil.ToFloat64(metrics.ReportsWaitingFileGone), "not preserved yet: the two can be told apart")
 	require.Equal(t, 1.0, testutil.ToFloat64(metrics.ReportHoldsNeeded))
 	require.InDelta(t, float64(time.Now().Add(storageKeeps).Unix()), testutil.ToFloat64(metrics.ReportHoldDue), 5)
 	f.later(t)

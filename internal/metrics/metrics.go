@@ -267,12 +267,22 @@ var (
 	})
 
 	// ReportsPreserved is how many reports were preserved in the last 24 hours.
-	// file is "kept", or "gone" when the file had already been deleted.
+	// file is "kept", or "gone" when the file had already been deleted. "gone"
+	// also counts the reports in ReportsWaitingFileGone: those need a storage hold
+	// as much, and the alert on it must not miss them.
 	ReportsPreserved = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: namespace,
 		Name:      "reports_preserved_last_day",
-		Help:      "Reports preserved in the last 24 hours, by whether the file was still there",
+		Help:      "Reports preserved in the last 24 hours, by whether the file was still there; gone includes csam_reports_pending_file_gone",
 	}, []string{"file"})
+
+	// ReportsWaitingFileGone is how many open csam reports are about a file that
+	// was here and is deleted: "gone" above, but not preserved yet.
+	ReportsWaitingFileGone = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "csam_reports_pending_file_gone",
+		Help:      "Reports in the csam category waiting for a person whose file was here and is deleted",
+	})
 
 	// CSAMReportsRefreshed is when these metrics were last read from the
 	// database; the alert on it says that the others can be trusted.

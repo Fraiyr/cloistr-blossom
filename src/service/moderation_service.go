@@ -168,7 +168,7 @@ func (s *moderationService) RefreshReportMetrics(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list csam reports: %w", err)
 	}
-	var pending, kept, gone, holds int
+	var pending, waitingGone, kept, gone, holds int
 	var firstDue int64 // 0: no hold is needed
 	remind := func(due time.Time) {
 		if now.After(due) {
@@ -187,6 +187,7 @@ func (s *moderationService) RefreshReportMetrics(ctx context.Context) error {
 				// days, so the hold cannot wait for a decision. Only for a file
 				// known to have been here; a hash anybody can make up.
 				gone++
+				waitingGone++
 				remind(time.Unix(row.CreatedAt, 0).Add(storageKeeps))
 			}
 			continue
@@ -225,6 +226,7 @@ func (s *moderationService) RefreshReportMetrics(ctx context.Context) error {
 	}
 	metrics.CSAMReportsFull.Set(full)
 	metrics.CSAMReportsPending.Set(float64(pending))
+	metrics.ReportsWaitingFileGone.Set(float64(waitingGone))
 	metrics.ReportsPreserved.WithLabelValues("kept").Set(float64(kept))
 	metrics.ReportsPreserved.WithLabelValues("gone").Set(float64(gone))
 	metrics.ReportHoldsNeeded.Set(float64(holds))
