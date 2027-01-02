@@ -158,9 +158,9 @@ func (s *moderationService) RefreshReportMetrics(ctx context.Context) error {
 		}
 	}
 	full := 0.0
-	for _, unverified := range []bool{true, false} {
-		n, err := s.queries.CountLimitedReportsSince(ctx, db.CountLimitedReportsSinceParams{
-			Unverified: unverified, CreatedAt: now.Add(-time.Hour).Unix(), Csam: true,
+	for _, kind := range []struct{ unverified, here bool }{{true, true}, {true, false}, {false, true}, {false, false}} {
+		n, err := s.queries.CountLimitedCSAMReportsSince(ctx, db.CountLimitedCSAMReportsSinceParams{
+			Unverified: kind.unverified, CreatedAt: now.Add(-time.Hour).Unix(), FileHere: kind.here,
 		})
 		if err != nil {
 			return fmt.Errorf("count csam reports: %w", err)

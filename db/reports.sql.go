@@ -10,23 +10,61 @@ import (
 	"database/sql"
 )
 
+const countCSAMReportsFromAddrSince = `-- name: CountCSAMReportsFromAddrSince :one
+SELECT COUNT(*) FROM reports
+WHERE reporter_addr = $1 AND created_at >= $2 AND reason = 'csam'
+  AND EXISTS(SELECT 1 FROM blobs b WHERE b.hash = reports.blob_hash) = CAST($3 AS BOOLEAN)
+`
+
+type CountCSAMReportsFromAddrSinceParams struct {
+	ReporterAddr sql.NullString
+	CreatedAt    int64
+	FileHere     bool
+}
+
+func (q *Queries) CountCSAMReportsFromAddrSince(ctx context.Context, arg CountCSAMReportsFromAddrSinceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countCSAMReportsFromAddrSince, arg.ReporterAddr, arg.CreatedAt, arg.FileHere)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countLimitedCSAMReportsSince = `-- name: CountLimitedCSAMReportsSince :one
+SELECT COUNT(*) FROM reports
+WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2 AND reason = 'csam'
+  AND EXISTS(SELECT 1 FROM blobs b WHERE b.hash = reports.blob_hash) = CAST($3 AS BOOLEAN)
+`
+
+type CountLimitedCSAMReportsSinceParams struct {
+	Unverified bool
+	CreatedAt  int64
+	FileHere   bool
+}
+
+// csam reports, about files that are here or about files that are not: anybody
+// can make up a hash, so those must not use up the room for the others.
+func (q *Queries) CountLimitedCSAMReportsSince(ctx context.Context, arg CountLimitedCSAMReportsSinceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countLimitedCSAMReportsSince, arg.Unverified, arg.CreatedAt, arg.FileHere)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countLimitedReportsSince = `-- name: CountLimitedReportsSince :one
 SELECT COUNT(*) FROM reports
-WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2
-  AND (reason = 'csam') = CAST($3 AS BOOLEAN)
+WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2 AND reason <> 'csam'
 `
 
 type CountLimitedReportsSinceParams struct {
 	Unverified bool
 	CreatedAt  int64
-	Csam       bool
 }
 
-// Signed and unsigned ones are counted apart, and csam apart from every other
-// kind, so that a flood of one does not close another. Reports the server files
+// Reports of every kind but csam. Signed and unsigned ones are counted apart,
+// so that a flood of one does not close the other. Reports the server files
 // itself have no address.
 func (q *Queries) CountLimitedReportsSince(ctx context.Context, arg CountLimitedReportsSinceParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countLimitedReportsSince, arg.Unverified, arg.CreatedAt, arg.Csam)
+	row := q.db.QueryRowContext(ctx, countLimitedReportsSince, arg.Unverified, arg.CreatedAt)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -34,18 +72,16 @@ func (q *Queries) CountLimitedReportsSince(ctx context.Context, arg CountLimited
 
 const countReportsFromAddrSince = `-- name: CountReportsFromAddrSince :one
 SELECT COUNT(*) FROM reports
-WHERE reporter_addr = $1 AND created_at >= $2
-  AND (reason = 'csam') = CAST($3 AS BOOLEAN)
+WHERE reporter_addr = $1 AND created_at >= $2 AND reason <> 'csam'
 `
 
 type CountReportsFromAddrSinceParams struct {
 	ReporterAddr sql.NullString
 	CreatedAt    int64
-	Csam         bool
 }
 
 func (q *Queries) CountReportsFromAddrSince(ctx context.Context, arg CountReportsFromAddrSinceParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countReportsFromAddrSince, arg.ReporterAddr, arg.CreatedAt, arg.Csam)
+	row := q.db.QueryRowContext(ctx, countReportsFromAddrSince, arg.ReporterAddr, arg.CreatedAt)
 	var count int64
 	err := row.Scan(&count)
 	return count, err

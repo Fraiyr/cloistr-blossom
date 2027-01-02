@@ -53,6 +53,13 @@ type ReportResponse struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
+// reportedFileURL is the file's address on this server. base is cdn_url, never
+// the request's Host, which the sender chooses: a moderator must not be handed
+// a link to somewhere else.
+func reportedFileURL(base, hash string) string {
+	return strings.TrimRight(base, "/") + "/" + strings.ToLower(hash)
+}
+
 // tooManyReports is the answer to a report over a limit. contact is how else to
 // report (moderation.report_contact).
 func tooManyReports(contact string) string {
@@ -62,7 +69,7 @@ func tooManyReports(contact string) string {
 // submitReport handles POST /report: a report without a signature, from
 // somebody who may have no account. It is limited (see
 // ModerationService.CreateUnverifiedReport) and queued after signed reports.
-func submitReport(services core.Services, contact string) gin.HandlerFunc {
+func submitReport(services core.Services, base, contact string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		form := strings.HasPrefix(c.ContentType(), "application/x-www-form-urlencoded")
 		fail := func(status int, code, msg string) {
@@ -92,9 +99,7 @@ func submitReport(services core.Services, contact string) gin.HandlerFunc {
 			fail(http.StatusBadRequest, clerrors.CodeValidationFailed, "Please choose what is wrong with the file.")
 			return
 		}
-		// The address is made here, never taken from the sender: a moderator
-		// must not be handed a link to somewhere else.
-		fileURL := c.Request.Host + "/" + strings.ToLower(hash)
+		fileURL := reportedFileURL(base, hash)
 		details := strings.TrimSpace(req.Details)
 		if contact := strings.TrimSpace(req.Contact); contact != "" {
 			// First, so that a long text cannot push it over the limit.
@@ -155,7 +160,7 @@ var nip56ToReason = map[string]string{
 
 // submitReportBUD09 handles PUT /report (BUD-09 compliant)
 // Accepts a signed NIP-56 report event (kind 1984) with blob hashes in x tags
-func submitReportBUD09(services core.Services, contact string, log *zap.Logger) gin.HandlerFunc {
+func submitReportBUD09(services core.Services, base, contact string, log *zap.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// Read request body
 		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxReportBody))
@@ -228,7 +233,7 @@ func submitReportBUD09(services core.Services, contact string, log *zap.Logger) 
 			if full[csam] {
 				continue // the same answer again; the other kind has its own limit
 			}
-			blobURL := c.Request.Host + "/" + strings.ToLower(br.hash)
+			blobURL := reportedFileURL(base, br.hash)
 
 			report, err := services.Moderation().CreateSignedReport(
 				c.Request.Context(),
@@ -493,7 +498,7 @@ Content-Type: application/json
   "blob_hash": "abc123...",
   "reason": "csam | illegal | copyright | abuse | other",
   "details": "Additional context (optional)",
-  "reporter_pubkey": "your_nostr_pubkey (optional)"
+  "contact": "How to reach you (optional)"
 }
             </div>
             <p style="margin-top: 16px;">Valid reasons: <code>csam</code>, <code>illegal</code>, <code>copyright</code>, <code>abuse</code>, <code>other</code></p>

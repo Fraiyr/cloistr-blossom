@@ -132,17 +132,27 @@ SELECT EXISTS(
 ) AS open;
 
 -- name: CountLimitedReportsSince :one
--- Signed and unsigned ones are counted apart, and csam apart from every other
--- kind, so that a flood of one does not close another. Reports the server files
+-- Reports of every kind but csam. Signed and unsigned ones are counted apart,
+-- so that a flood of one does not close the other. Reports the server files
 -- itself have no address.
 SELECT COUNT(*) FROM reports
-WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2
-  AND (reason = 'csam') = CAST(sqlc.arg(csam) AS BOOLEAN);
+WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2 AND reason <> 'csam';
 
 -- name: CountReportsFromAddrSince :one
 SELECT COUNT(*) FROM reports
-WHERE reporter_addr = $1 AND created_at >= $2
-  AND (reason = 'csam') = CAST(sqlc.arg(csam) AS BOOLEAN);
+WHERE reporter_addr = $1 AND created_at >= $2 AND reason <> 'csam';
+
+-- name: CountLimitedCSAMReportsSince :one
+-- csam reports, about files that are here or about files that are not: anybody
+-- can make up a hash, so those must not use up the room for the others.
+SELECT COUNT(*) FROM reports
+WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2 AND reason = 'csam'
+  AND EXISTS(SELECT 1 FROM blobs b WHERE b.hash = reports.blob_hash) = CAST(sqlc.arg(file_here) AS BOOLEAN);
+
+-- name: CountCSAMReportsFromAddrSince :one
+SELECT COUNT(*) FROM reports
+WHERE reporter_addr = $1 AND created_at >= $2 AND reason = 'csam'
+  AND EXISTS(SELECT 1 FROM blobs b WHERE b.hash = reports.blob_hash) = CAST(sqlc.arg(file_here) AS BOOLEAN);
 
 -- name: InsertReportAddrKey :exec
 INSERT INTO report_addr_key(id, key) VALUES (1, $1)

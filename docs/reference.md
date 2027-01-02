@@ -415,7 +415,9 @@ signed report counts as one; an IPv6 /64 is one address.
 | per address and hour | 30 | 5 |
 | for everybody, per hour (signed and unsigned each) | 200 | 200 |
 
-The two columns are counted apart, so ordinary reports never use up the room for `csam` ones. There is one
+The two columns are counted apart, so ordinary reports never use up the room for `csam` ones. `csam` reports about a file
+that is not here are counted apart once more, with the same numbers, and the first open `csam` report about a file
+that is here is always taken. There is one
 open report per file and address (a `csam` report is also taken beside an open one of another kind), and
 16 KiB per request. The file must be one this server has or has removed; a `csam` report is taken either way.
 Refusals: 404 unknown file, 409 already reported, 429 with `Retry-After` and, if set, the sentence in
