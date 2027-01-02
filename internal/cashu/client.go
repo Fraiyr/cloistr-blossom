@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -163,7 +162,7 @@ func (c *Client) checkMint(mintURL string) error {
 		return err
 	}
 
-	c.log.Debug("mint info", zap.String("name", info.Name), zap.String("version", info.Version))
+	c.log.Debug("mint answered", zap.String("mint", mintURL))
 	return nil
 }
 
@@ -337,8 +336,9 @@ func (c *Client) checkProofs(ctx context.Context, mintURL string, req CheckReque
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("mint returned status %d: %s", resp.StatusCode, string(bodyBytes))
+		// Not the answer's text: errors are logged, and it is a foreign
+		// server's words, perhaps with parts of the token.
+		return nil, fmt.Errorf("mint returned status %d", resp.StatusCode)
 	}
 
 	var checkResp CheckResponse

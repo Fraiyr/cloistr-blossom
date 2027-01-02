@@ -157,6 +157,19 @@ func (s *moderationService) RefreshReportMetrics(ctx context.Context) error {
 			firstDue = due.Unix()
 		}
 	}
+	full := 0.0
+	for _, unverified := range []bool{true, false} {
+		n, err := s.queries.CountLimitedReportsSince(ctx, db.CountLimitedReportsSinceParams{
+			Unverified: unverified, CreatedAt: now.Add(-time.Hour).Unix(), Csam: true,
+		})
+		if err != nil {
+			return fmt.Errorf("count csam reports: %w", err)
+		}
+		if n >= reportsPerHour {
+			full = 1
+		}
+	}
+	metrics.CSAMReportsFull.Set(full)
 	metrics.CSAMReportsPending.Set(float64(pending))
 	metrics.ReportsPreserved.WithLabelValues("kept").Set(float64(kept))
 	metrics.ReportsPreserved.WithLabelValues("gone").Set(float64(gone))

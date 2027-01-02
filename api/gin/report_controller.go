@@ -53,10 +53,16 @@ type ReportResponse struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
+// tooManyReports is the answer to a report over a limit. contact is how else to
+// report (moderation.report_contact).
+func tooManyReports(contact string) string {
+	return strings.TrimSpace("Too many reports were sent in the last hour. Please try again later. " + contact)
+}
+
 // submitReport handles POST /report: a report without a signature, from
 // somebody who may have no account. It is limited (see
 // ModerationService.CreateUnverifiedReport) and queued after signed reports.
-func submitReport(services core.Services) gin.HandlerFunc {
+func submitReport(services core.Services, contact string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		form := strings.HasPrefix(c.ContentType(), "application/x-www-form-urlencoded")
 		fail := func(status int, code, msg string) {
@@ -105,7 +111,7 @@ func submitReport(services core.Services) gin.HandlerFunc {
 			return
 		case errors.Is(err, core.ErrReportLimit):
 			c.Header("Retry-After", "3600")
-			fail(http.StatusTooManyRequests, clerrors.CodeRateLimitExceeded, "Too many reports were sent in the last hour. Please try again later.")
+			fail(http.StatusTooManyRequests, clerrors.CodeRateLimitExceeded, tooManyReports(contact))
 			return
 		case err != nil:
 			fail(http.StatusInternalServerError, clerrors.CodeInternalError, "The report could not be saved. Please try again later.")
@@ -149,7 +155,7 @@ var nip56ToReason = map[string]string{
 
 // submitReportBUD09 handles PUT /report (BUD-09 compliant)
 // Accepts a signed NIP-56 report event (kind 1984) with blob hashes in x tags
-func submitReportBUD09(services core.Services, log *zap.Logger) gin.HandlerFunc {
+func submitReportBUD09(services core.Services, contact string, log *zap.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// Read request body
 		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxReportBody))
@@ -215,8 +221,13 @@ func submitReportBUD09(services core.Services, log *zap.Logger) gin.HandlerFunc 
 
 		// Create reports for each blob
 		var reportIDs []int32
-		var refused error // why the first refused one was refused
+		var refused error       // why the first refused one was refused; a limit goes first
+		full := map[bool]bool{} // by whether it is a csam report: its limit is reached
 		for _, br := range blobReports {
+			csam := br.reportType == string(core.ReportReasonCSAM)
+			if full[csam] {
+				continue // the same answer again; the other kind has its own limit
+			}
 			blobURL := c.Request.Host + "/" + strings.ToLower(br.hash)
 
 			report, err := services.Moderation().CreateSignedReport(
@@ -233,8 +244,8 @@ func submitReportBUD09(services core.Services, log *zap.Logger) gin.HandlerFunc 
 					refused = err
 				}
 				if errors.Is(err, core.ErrReportLimit) {
-					refused = err // the rest would get the same answer
-					break
+					refused, full[csam] = err, true
+					continue
 				}
 				if !errors.Is(err, core.ErrReportFileUnknown) && !errors.Is(err, core.ErrReportAlreadyOpen) {
 					log.Error("could not store a signed report", zap.Error(err))
@@ -254,7 +265,7 @@ func submitReportBUD09(services core.Services, log *zap.Logger) gin.HandlerFunc 
 			case errors.Is(refused, core.ErrReportAlreadyOpen):
 				clerrors.New(clerrors.CodeResourceConflict, refused.Error(), http.StatusConflict).Abort(c)
 			case errors.Is(refused, core.ErrReportLimit):
-				clerrors.New(clerrors.CodeRateLimitExceeded, refused.Error(), http.StatusTooManyRequests).Abort(c)
+				clerrors.New(clerrors.CodeRateLimitExceeded, tooManyReports(contact), http.StatusTooManyRequests).Abort(c)
 			default:
 				clerrors.InternalError(clerrors.CodeInternalError, "failed to create any reports").Abort(c)
 			}
@@ -270,7 +281,9 @@ func submitReportBUD09(services core.Services, log *zap.Logger) gin.HandlerFunc 
 		msg := fmt.Sprintf("Report submitted successfully for %d blob(s)", len(reportIDs))
 		if left := len(blobReports) - len(reportIDs); left > 0 {
 			why := "they could not be saved"
-			if errors.Is(refused, core.ErrReportLimit) || errors.Is(refused, core.ErrReportFileUnknown) || errors.Is(refused, core.ErrReportAlreadyOpen) {
+			if errors.Is(refused, core.ErrReportLimit) {
+				why = tooManyReports(contact)
+			} else if errors.Is(refused, core.ErrReportFileUnknown) || errors.Is(refused, core.ErrReportAlreadyOpen) {
 				why = refused.Error()
 			}
 			msg = fmt.Sprintf("Report submitted for %d of %d blobs; %d not taken: %s", len(reportIDs), len(blobReports), left, why)

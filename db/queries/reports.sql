@@ -132,12 +132,17 @@ SELECT EXISTS(
 ) AS open;
 
 -- name: CountLimitedReportsSince :one
--- Signed and unsigned ones are counted apart, so that a flood of one kind does
--- not close the other. Reports the server files itself have no address.
-SELECT COUNT(*) FROM reports WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2;
+-- Signed and unsigned ones are counted apart, and csam apart from every other
+-- kind, so that a flood of one does not close another. Reports the server files
+-- itself have no address.
+SELECT COUNT(*) FROM reports
+WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2
+  AND (reason = 'csam') = CAST(sqlc.arg(csam) AS BOOLEAN);
 
 -- name: CountReportsFromAddrSince :one
-SELECT COUNT(*) FROM reports WHERE reporter_addr = $1 AND created_at >= $2;
+SELECT COUNT(*) FROM reports
+WHERE reporter_addr = $1 AND created_at >= $2
+  AND (reason = 'csam') = CAST(sqlc.arg(csam) AS BOOLEAN);
 
 -- name: InsertReportAddrKey :exec
 INSERT INTO report_addr_key(id, key) VALUES (1, $1)

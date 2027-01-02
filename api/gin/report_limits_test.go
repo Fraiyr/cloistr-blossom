@@ -11,7 +11,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/nbd-wtf/go-nostr"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-blossom/internal/metrics"
 )
 
 // sendSigned files a report about the files from addr, signed by a key made
@@ -22,6 +25,11 @@ func (e *preserveEnv) sendSigned(addr, reason string, hashes ...string) *httptes
 	for _, h := range hashes {
 		ev.Tags = append(ev.Tags, nostr.Tag{"x", h, reason})
 	}
+	return e.sendEvent(addr, ev)
+}
+
+func (e *preserveEnv) sendEvent(addr string, ev nostr.Event) *httptest.ResponseRecorder {
+	e.t.Helper()
 	require.NoError(e.t, ev.Sign(nostr.GeneratePrivateKey()))
 	raw, err := json.Marshal(ev)
 	require.NoError(e.t, err)
@@ -47,29 +55,26 @@ func TestReports_CSAMIsTakenBesideAnotherOpenOne(t *testing.T) {
 // A new key for every report does not get around the limits.
 func TestSignedReports_NewKeysShareTheAddressLimit(t *testing.T) {
 	e := newPreserveEnv(t)
-	file := func(i int) string { return fmt.Sprintf("%064x", i+1) }
-	require.Equal(t, http.StatusOK, e.sendSigned("203.0.113.1:1", "csam", file(0)).Code)
-	require.Equal(t, http.StatusConflict, e.sendSigned("203.0.113.1:2", "csam", file(0)).Code, "same file, other key")
-	require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.1:1", reportOf(file(1), "csam")).Code)
-	require.Equal(t, http.StatusConflict, e.sendSigned("203.0.113.1:2", "csam", file(1)).Code, "already sent unsigned")
+	files := e.someFiles(6)
+	file := func(i int) string { return files[i] }
+	require.Equal(t, http.StatusOK, e.sendSigned("203.0.113.1:1", "abuse", file(0)).Code)
+	require.Equal(t, http.StatusConflict, e.sendSigned("203.0.113.1:2", "abuse", file(0)).Code, "same file, other key")
+	require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.1:1", reportOf(file(1), "abuse")).Code)
+	require.Equal(t, http.StatusConflict, e.sendSigned("203.0.113.1:2", "abuse", file(1)).Code, "already sent unsigned")
 	for i := 2; i < 5; i++ {
-		require.Equal(t, http.StatusOK, e.sendSigned("203.0.113.1:1", "csam", file(i)).Code)
+		require.Equal(t, http.StatusOK, e.sendSigned("203.0.113.1:1", "abuse", file(i)).Code)
 	}
-	w := e.sendSigned("203.0.113.1:1", "csam", file(5))
+	w := e.sendSigned("203.0.113.1:1", "abuse", file(5))
 	require.Equal(t, http.StatusTooManyRequests, w.Code)
 	require.NotEmpty(t, w.Header().Get("Retry-After"))
-	require.Equal(t, http.StatusTooManyRequests, e.sendReport("203.0.113.1:1", reportOf(file(5), "csam")).Code)
-	require.Equal(t, http.StatusOK, e.sendSigned("203.0.113.2:1", "csam", file(5)).Code)
+	require.Equal(t, http.StatusTooManyRequests, e.sendReport("203.0.113.1:1", reportOf(file(5), "abuse")).Code)
+	require.Equal(t, http.StatusOK, e.sendSigned("203.0.113.2:1", "abuse", file(5)).Code)
 }
 
 // Each file in one signed report counts, and the sender is told what was left.
 func TestSignedReports_ManyFilesInOne(t *testing.T) {
 	e := newPreserveEnv(t)
-	var files []string
-	for i := 0; i < 8; i++ {
-		files = append(files, fmt.Sprintf("%064x", i+1))
-	}
-	w := e.sendSigned("203.0.113.1:1", "csam", files...)
+	w := e.sendSigned("203.0.113.1:1", "abuse", e.someFiles(8)...)
 	require.Equal(t, http.StatusOK, w.Code)
 	var got BUD09ReportResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
@@ -79,6 +84,22 @@ func TestSignedReports_ManyFilesInOne(t *testing.T) {
 	var n int
 	require.NoError(t, e.db.QueryRow(`SELECT count(*) FROM reports`).Scan(&n))
 	require.Equal(t, 5, n)
+}
+
+// In one report of both kinds, the full limit of one leaves the other open.
+func TestSignedReports_MixedKindsInOne(t *testing.T) {
+	e := newPreserveEnv(t)
+	files := e.someFiles(8)
+	ev := nostr.Event{Kind: 1984, CreatedAt: nostr.Now()}
+	for _, f := range files[:7] {
+		ev.Tags = append(ev.Tags, nostr.Tag{"x", f, "abuse"})
+	}
+	ev.Tags = append(ev.Tags, nostr.Tag{"x", files[7], "csam"})
+	require.Equal(t, http.StatusOK, e.sendEvent("203.0.113.1:1", ev).Code)
+	var csam, other int
+	require.NoError(t, e.db.QueryRow(`SELECT count(*) FILTER (WHERE reason = 'csam'), count(*) FILTER (WHERE reason <> 'csam') FROM reports`).Scan(&csam, &other))
+	require.Equal(t, 1, csam, "named last, after the other kind was full")
+	require.Equal(t, 5, other)
 }
 
 func TestSignedReports_WhatIsStoredAndRefused(t *testing.T) {
@@ -101,23 +122,6 @@ func TestSignedReports_WhatIsStoredAndRefused(t *testing.T) {
 	require.Contains(t, w.Body.String(), "16 KiB")
 }
 
-// A full hour of one kind leaves the other open.
-func TestSignedAndUnsignedReports_HaveTheirOwnTotals(t *testing.T) {
-	for _, unsignedFlood := range []bool{true, false} {
-		e := newPreserveEnv(t)
-		_, err := e.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 200)
-			INSERT INTO reports (blob_hash, blob_url, reason, status, created_at, unverified, reporter_addr)
-			SELECT 'h' || i, '', 'other', 'pending', CAST(strftime('%s','now') AS INTEGER), $1, 'a' || i FROM n`, unsignedFlood)
-		require.NoError(t, err)
-		signed, unsigned := http.StatusOK, http.StatusTooManyRequests
-		if !unsignedFlood {
-			signed, unsigned = http.StatusTooManyRequests, http.StatusCreated
-		}
-		require.Equal(t, signed, e.sendSigned("203.0.113.1:1", "csam", e.hash).Code)
-		require.Equal(t, unsigned, e.sendReport("203.0.113.2:1", reportOf(e.hash, "csam")).Code)
-	}
-}
-
 // sendReport files an unsigned report from addr, as the plain form does.
 func (e *preserveEnv) sendReport(addr string, form url.Values) *httptest.ResponseRecorder {
 	e.t.Helper()
@@ -127,6 +131,27 @@ func (e *preserveEnv) sendReport(addr string, form url.Values) *httptest.Respons
 	w := httptest.NewRecorder()
 	e.r.ServeHTTP(w, req)
 	return w
+}
+
+// someFiles are n files this server has removed, which can still be reported.
+func (e *preserveEnv) someFiles(n int) []string {
+	e.t.Helper()
+	files := make([]string, n)
+	for i := range files {
+		files[i] = fmt.Sprintf("%064x", i+1)
+		_, err := e.db.Exec(`INSERT INTO removed_blobs (hash, reason, removed_by, report_id, created_at) VALUES ($1, 'test', '', 0, 1)`, files[i])
+		require.NoError(e.t, err)
+	}
+	return files
+}
+
+// flood files 200 reports of one kind from 200 addresses.
+func (e *preserveEnv) flood(reason string, unverified bool) {
+	e.t.Helper()
+	_, err := e.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 200)
+		INSERT INTO reports (blob_hash, blob_url, reason, status, created_at, unverified, reporter_addr)
+		SELECT 'h' || i, '', $1, 'pending', CAST(strftime('%s','now') AS INTEGER), $2, 'a' || i FROM n`, reason, unverified)
+	require.NoError(e.t, err)
 }
 
 func reportOf(hash, reason string) url.Values {
@@ -145,27 +170,92 @@ func TestUnsignedReports_OneOpenPerFileAndSender(t *testing.T) {
 
 func TestUnsignedReports_FivePerSenderAndHour(t *testing.T) {
 	e := newPreserveEnv(t)
-	file := func(i int) string { return fmt.Sprintf("%064x", i+1) }
-	for i := 0; i < 5; i++ {
-		require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.1:1", reportOf(file(i), "csam")).Code, "a deleted file can still be reported as csam")
+	files := e.someFiles(7)
+	for _, f := range files[:5] {
+		require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.1:1", reportOf(f, "abuse")).Code)
 	}
-	w := e.sendReport("203.0.113.1:1", reportOf(file(5), "csam"))
+	w := e.sendReport("203.0.113.1:1", reportOf(files[5], "abuse"))
 	require.Equal(t, http.StatusTooManyRequests, w.Code)
 	require.NotEmpty(t, w.Header().Get("Retry-After"))
-	require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.2:1", reportOf(file(5), "csam")).Code)
+	require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.2:1", reportOf(files[5], "abuse")).Code)
 	// An hour later the same sender may again.
 	_, err := e.db.Exec(`UPDATE reports SET created_at = created_at - 3601`)
 	require.NoError(t, err)
-	require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.1:1", reportOf(file(6), "csam")).Code)
+	require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.1:1", reportOf(files[6], "abuse")).Code)
 }
 
-func TestUnsignedReports_LimitForEverybodyTogether(t *testing.T) {
+// csam reports have 30 an hour per address, which the other kinds neither use
+// up nor get any of.
+func TestReports_CSAMHasItsOwnAllowancePerAddress(t *testing.T) {
 	e := newPreserveEnv(t)
-	_, err := e.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 200)
-		INSERT INTO reports (blob_hash, blob_url, reason, status, created_at, unverified, reporter_addr)
-		SELECT 'h' || i, '', 'other', 'pending', CAST(strftime('%s','now') AS INTEGER), TRUE, 'a' || i FROM n`)
+	files := e.someFiles(6)
+	for _, f := range files[:5] {
+		require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.1:1", reportOf(f, "abuse")).Code)
+	}
+	require.Equal(t, http.StatusTooManyRequests, e.sendReport("203.0.113.1:1", reportOf(files[5], "abuse")).Code)
+	unknown := func(i int) string { return fmt.Sprintf("%064x", 1000+i) } // a deleted file can still be reported as csam
+	for i := 0; i < 30; i++ {
+		if i%2 == 0 {
+			require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.1:1", reportOf(unknown(i), "csam")).Code, i)
+		} else {
+			require.Equal(t, http.StatusOK, e.sendSigned("203.0.113.1:1", "csam", unknown(i)).Code, i)
+		}
+	}
+	require.Equal(t, http.StatusTooManyRequests, e.sendReport("203.0.113.1:1", reportOf(unknown(30), "csam")).Code)
+	require.Equal(t, http.StatusTooManyRequests, e.sendSigned("203.0.113.1:1", "csam", unknown(30)).Code)
+	require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.2:1", reportOf(unknown(30), "csam")).Code)
+
+	// The other way round: csam reports leave room for the others.
+	_, err := e.db.Exec(`DELETE FROM reports WHERE reason <> 'csam'`)
 	require.NoError(t, err)
-	require.Equal(t, http.StatusTooManyRequests, e.sendReport("203.0.113.1:1", reportOf(e.hash, "csam")).Code)
+	require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.1:1", reportOf(files[0], "abuse")).Code)
+}
+
+// The totals: signed and unsigned, csam and the rest, each have their own, and
+// a full csam total raises the figure the alert reads.
+func TestReports_TotalsAreCountedApart(t *testing.T) {
+	for _, full := range []struct {
+		reason     string
+		unverified bool
+	}{{"other", true}, {"other", false}, {"csam", true}, {"csam", false}} {
+		t.Run(fmt.Sprint(full), func(t *testing.T) {
+			e := newPreserveEnv(t)
+			e.flood(full.reason, full.unverified)
+			for _, reason := range []string{"other", "csam"} {
+				unsigned, signed := http.StatusCreated, http.StatusOK
+				if reason == full.reason && full.unverified {
+					unsigned = http.StatusTooManyRequests
+				}
+				if reason == full.reason && !full.unverified {
+					signed = http.StatusTooManyRequests
+				}
+				require.Equal(t, unsigned, e.sendReport("203.0.113.1:1", reportOf(e.hash, reason)).Code, reason)
+				require.Equal(t, signed, e.sendSigned("203.0.113.2:1", reason, e.hash).Code, reason)
+			}
+			want := 0.0
+			if full.reason == "csam" {
+				want = 1
+			}
+			require.Equal(t, want, testutil.ToFloat64(metrics.CSAMReportsFull))
+		})
+	}
+}
+
+// The last report that still fits raises the figure at once, not at the next
+// minute's refresh.
+func TestReports_TheFigureRisesWithTheLastOne(t *testing.T) {
+	e := newPreserveEnv(t)
+	e.flood("csam", true)
+	_, err := e.db.Exec(`DELETE FROM reports WHERE blob_hash = 'h1'`)
+	require.NoError(t, err)
+	metrics.CSAMReportsFull.Set(0)
+	require.Equal(t, http.StatusCreated, e.sendReport("203.0.113.1:1", reportOf(e.hash, "csam")).Code)
+	require.Equal(t, 1.0, testutil.ToFloat64(metrics.CSAMReportsFull))
+}
+
+func TestTooManyReports_SaysHowElseToReport(t *testing.T) {
+	require.Equal(t, "Too many reports were sent in the last hour. Please try again later.", tooManyReports(""))
+	require.Contains(t, tooManyReports("Write to somebody@example.org."), "later. Write to somebody@example.org.")
 }
 
 func TestUnsignedReports_WhatIsStored(t *testing.T) {

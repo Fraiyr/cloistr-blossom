@@ -535,6 +535,9 @@ allowed_mime_types:
 #   overdue removal can pass over a report that was changed to csam after the
 #   removal was first tried (open item, 2026-12-31).
 #   undecided_report_days: 0
+#   # One public sentence on how else to report a file, added to the answer when
+#   # a report is refused because too many were sent. Empty: nothing is added.
+#   report_contact: ""
 
 # Services exempt from the number of unfinished uploads (three per key and
 # per address at a time). Only services that upload for many people at once:

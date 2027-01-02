@@ -11,34 +11,41 @@ import (
 )
 
 const countLimitedReportsSince = `-- name: CountLimitedReportsSince :one
-SELECT COUNT(*) FROM reports WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2
+SELECT COUNT(*) FROM reports
+WHERE reporter_addr IS NOT NULL AND unverified = $1 AND created_at >= $2
+  AND (reason = 'csam') = CAST($3 AS BOOLEAN)
 `
 
 type CountLimitedReportsSinceParams struct {
 	Unverified bool
 	CreatedAt  int64
+	Csam       bool
 }
 
-// Signed and unsigned ones are counted apart, so that a flood of one kind does
-// not close the other. Reports the server files itself have no address.
+// Signed and unsigned ones are counted apart, and csam apart from every other
+// kind, so that a flood of one does not close another. Reports the server files
+// itself have no address.
 func (q *Queries) CountLimitedReportsSince(ctx context.Context, arg CountLimitedReportsSinceParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countLimitedReportsSince, arg.Unverified, arg.CreatedAt)
+	row := q.db.QueryRowContext(ctx, countLimitedReportsSince, arg.Unverified, arg.CreatedAt, arg.Csam)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
 }
 
 const countReportsFromAddrSince = `-- name: CountReportsFromAddrSince :one
-SELECT COUNT(*) FROM reports WHERE reporter_addr = $1 AND created_at >= $2
+SELECT COUNT(*) FROM reports
+WHERE reporter_addr = $1 AND created_at >= $2
+  AND (reason = 'csam') = CAST($3 AS BOOLEAN)
 `
 
 type CountReportsFromAddrSinceParams struct {
 	ReporterAddr sql.NullString
 	CreatedAt    int64
+	Csam         bool
 }
 
 func (q *Queries) CountReportsFromAddrSince(ctx context.Context, arg CountReportsFromAddrSinceParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countReportsFromAddrSince, arg.ReporterAddr, arg.CreatedAt)
+	row := q.db.QueryRowContext(ctx, countReportsFromAddrSince, arg.ReporterAddr, arg.CreatedAt, arg.Csam)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
