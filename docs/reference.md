@@ -748,6 +748,8 @@ expiration:
   grace_period: 0s       # Delay after expiry before deletion
 ```
 
+The database password is taken exactly as given: write it without extra spaces, line breaks or escapes.
+
 ### Rotating the master key
 
 Each server-encrypted blob has its own data key (DEK), stored in `blobs.encrypted_dek` wrapped under the master key. Rotating the master key rewraps those DEKs; the stored blob bytes are not touched.
