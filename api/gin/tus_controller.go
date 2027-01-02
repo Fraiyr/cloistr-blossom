@@ -126,7 +126,9 @@ func (h *TusHandler) tusCreate() gin.HandlerFunc {
 			ctx.String(http.StatusForbidden, tusBlockedMessage)
 			return
 		}
-		if !h.accessAllowed(ctx, pubkey.(string)) {
+		if err := h.accessCheck(ctx, pubkey.(string)); abortOnAccount(ctx, err) {
+			return
+		} else if err != nil {
 			ctx.Header("Content-Type", "text/plain")
 			ctx.String(http.StatusForbidden, tusAccessDeniedMessage)
 			return
@@ -157,7 +159,7 @@ func (h *TusHandler) tusCreate() gin.HandlerFunc {
 		if h.quotaService != nil {
 			if err := h.quotaService.CheckQuota(ctx, pubkey.(string), uploadLength); err != nil {
 				switch {
-				case abortOnFullStorage(ctx, err):
+				case abortOnAccount(ctx, err):
 				case errors.Is(err, core.ErrUserBanned):
 					clerrors.Forbidden(clerrors.CodeAccessDenied, "user is banned").Abort(ctx)
 				default:
@@ -402,6 +404,9 @@ func (h *TusHandler) tusPatch() gin.HandlerFunc {
 				ctx.Header("Content-Type", "text/plain")
 				ctx.String(http.StatusServiceUnavailable, blocklistUnavailableMessage)
 				return
+			}
+			if abortOnAccount(ctx, err) {
+				return // the upload is kept: the client can retry the last chunk
 			}
 			if errors.Is(err, errTusAccessDenied) {
 				// Lost access after the upload was created; it can never finish.
@@ -648,14 +653,14 @@ const tusAccessDeniedMessage = "upload not allowed for this key"
 
 var errTusAccessDenied = errors.New(tusAccessDeniedMessage)
 
-// accessAllowed applies the platform access rule PUT /upload applies (it
-// refuses e.g. a disabled platform account). The rule itself refuses on a
-// lookup error.
-func (h *TusHandler) accessAllowed(ctx *gin.Context, pubkey string) bool {
+// accessCheck applies the platform access rule PUT /upload applies (it refuses
+// e.g. a disabled platform account). core.ErrAccountUnavailable means that it
+// could not be asked.
+func (h *TusHandler) accessCheck(ctx *gin.Context, pubkey string) error {
 	if h.acr == nil {
-		return true
+		return nil
 	}
-	return h.acr.Validate(ctx.Request.Context(), pubkey, core.ResourceUpload) == nil
+	return h.acr.Validate(ctx.Request.Context(), pubkey, core.ResourceUpload)
 }
 
 // finalizeUpload completes the upload and creates the blob.
@@ -667,7 +672,9 @@ func (h *TusHandler) finalizeUpload(ctx *gin.Context, uploadID string, info *cor
 	} else if blocked {
 		return nil, core.ErrPubkeyBlocked
 	}
-	if !h.accessAllowed(ctx, info.Pubkey) {
+	if err := h.accessCheck(ctx, info.Pubkey); errors.Is(err, core.ErrAccountUnavailable) {
+		return nil, err
+	} else if err != nil {
 		return nil, errTusAccessDenied
 	}
 

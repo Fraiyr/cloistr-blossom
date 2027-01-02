@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"go.uber.org/zap"
@@ -124,7 +125,11 @@ func (s *platformQuotaService) CheckQuota(ctx context.Context, pubkey string, ad
 
 	// Check if user has access (not banned)
 	if err := s.client.RequireAccess(ctx, pubkey); err != nil {
-		return core.ErrUserBanned
+		if errors.Is(err, platform.ErrAccessDenied) {
+			return core.ErrUserBanned
+		}
+		s.log.Error("failed to check platform access", zap.String("pubkey", pubkey), zap.Error(err))
+		return core.ErrAccountUnavailable
 	}
 
 	// Check quota
@@ -135,7 +140,8 @@ func (s *platformQuotaService) CheckQuota(ctx context.Context, pubkey string, ad
 				zap.Int64("requested", additionalBytes))
 			return core.ErrQuotaExceeded
 		}
-		return err
+		s.log.Error("failed to read the storage quota", zap.String("pubkey", pubkey), zap.Error(err))
+		return core.ErrAccountUnavailable
 	}
 
 	return nil

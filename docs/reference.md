@@ -372,6 +372,9 @@ Every upload path (`PUT /upload`, `/media`, `/mirror`, `POST /files`, `POST /bat
 `402` with `{"code": "QUOTA_EXCEEDED", "message": "storage quota exceeded"}`. Go by the code, not the
 status or the words: a payment request (BUD-07) is a `402` too, with the code `PAYMENT_REQUIRED`.
 
+When the account could not be checked (the database did not answer), they answer `503`
+`SERVICE_UNAVAILABLE` with `Retry-After`: nothing is wrong with the upload, try it again.
+
 ### BUD-07 Payments
 
 Paid uploads via Lightning Network (BOLT-11) or Cashu (ecash).

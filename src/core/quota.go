@@ -10,6 +10,10 @@ var (
 	ErrQuotaExceeded = errors.New("storage quota exceeded")
 	// ErrUserBanned is returned when a banned user attempts an operation.
 	ErrUserBanned = errors.New("user is banned")
+	// ErrAccountUnavailable is returned by access and quota checks that could
+	// not be made, because the database did not answer. The upload is refused,
+	// but the caller did nothing wrong and may try again.
+	ErrAccountUnavailable = errors.New("the account could not be checked")
 	// ErrUserNotFound is returned when a user does not exist.
 	ErrUserNotFound = errors.New("user not found")
 	// ErrQuotaManagedCentrally is returned by SetQuota when quotas are held
@@ -57,6 +61,7 @@ type QuotaService interface {
 	// CheckQuota verifies if a user can store additional bytes.
 	// Returns ErrQuotaExceeded if the upload would exceed quota.
 	// Returns ErrUserBanned if the user is banned.
+	// Returns ErrAccountUnavailable if neither could be found out.
 	CheckQuota(ctx context.Context, pubkey string, additionalBytes int64) error
 
 	// IncrementUsage increases a user's used storage.

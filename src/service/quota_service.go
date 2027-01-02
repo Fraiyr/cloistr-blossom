@@ -107,7 +107,8 @@ func (s *quotaService) CheckQuota(ctx context.Context, pubkey string, additional
 
 	user, err := s.GetOrCreateUser(ctx, pubkey)
 	if err != nil {
-		return err
+		s.log.Error("failed to read the storage quota", zap.String("pubkey", pubkey), zap.Error(err))
+		return core.ErrAccountUnavailable
 	}
 
 	// Check if user is banned

@@ -48,9 +48,11 @@ func (s *platformACRService) Validate(
 	// creates that row. Provision it here so keys that never touched cloistr-me
 	// (extension users, headless keys) can use blossom. Existing rows, including
 	// disabled users, are left untouched. On failure we fall through: the access
-	// check below still denies a pubkey with no row.
+	// check below still refuses a pubkey with no row.
+	ensureFailed := false
 	if _, done := s.ensured.Load(pubkey); !done {
 		if err := s.client.EnsureUser(ctx, pubkey); err != nil {
+			ensureFailed = true
 			s.log.Warn("failed to ensure platform user",
 				zap.String("pubkey", pubkey),
 				zap.Error(err))
@@ -66,10 +68,13 @@ func (s *platformACRService) Validate(
 			zap.String("pubkey", pubkey),
 			zap.String("resource", string(resource)),
 			zap.Error(err))
-		// In case of error, deny access for safety
-		return ErrUnauthorized
+		// Refused for safety, but not as somebody without access.
+		return core.ErrAccountUnavailable
 	}
 
+	if !hasAccess && ensureFailed {
+		return core.ErrAccountUnavailable // perhaps only for want of the row
+	}
 	if !hasAccess {
 		s.log.Debug("platform access denied",
 			zap.String("pubkey", pubkey),

@@ -38,6 +38,9 @@ func uploadMedia(
 		// the platform user row for a first-time key; without it the quota
 		// check below reports a new user as banned.
 		if err := services.ACR().Validate(ctx.Request.Context(), pubkey, core.ResourceUpload); err != nil {
+			if abortOnAccount(ctx, err) {
+				return
+			}
 			clerrors.Forbidden(clerrors.CodeAccessDenied, "upload not permitted for this key").Abort(ctx)
 			return
 		}
@@ -129,7 +132,7 @@ func uploadMedia(
 		// Check quota for the user
 		if pubkey != "" {
 			if err := services.Quota().CheckQuota(ctx.Request.Context(), pubkey, int64(len(result.Data))); err != nil {
-				if abortOnFullStorage(ctx, err) {
+				if abortOnAccount(ctx, err) {
 					return
 				}
 				if errors.Is(err, core.ErrUserBanned) {

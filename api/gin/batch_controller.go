@@ -124,7 +124,7 @@ func (c *BatchController) BatchUpload(ctx *gin.Context) {
 
 	// Process upload
 	response, err := c.batch.Upload(ctx.Request.Context(), req)
-	if abortOnFullStorage(ctx, err) {
+	if abortOnAccount(ctx, err) {
 		return
 	}
 	if err != nil {
@@ -154,6 +154,9 @@ func (c *BatchController) mayUpload(ctx *gin.Context, pubkey string) bool {
 	}
 	if c.acr != nil {
 		if err := c.acr.Validate(ctx.Request.Context(), pubkey, core.ResourceUpload); err != nil {
+			if abortOnAccount(ctx, err) {
+				return false
+			}
 			clerrors.Forbidden(clerrors.CodeAccessDenied, "upload not allowed for this key").Abort(ctx)
 			return false
 		}

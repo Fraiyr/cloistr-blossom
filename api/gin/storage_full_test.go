@@ -3,9 +3,9 @@ package gin
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http/httptest"
+	"path"
 	"strings"
 	"testing"
 
@@ -41,10 +41,14 @@ type anyMime struct{ core.MimeTypeService }
 
 func (anyMime) IsAllowed(context.Context, string) error { return nil }
 
-type fullBatch struct{ core.BatchService }
+// batchSays fails every batch with err.
+type batchSays struct {
+	core.BatchService
+	err error
+}
 
-func (fullBatch) Upload(context.Context, *core.BatchUploadRequest) (*core.BatchUploadResponse, error) {
-	return nil, fmt.Errorf("quota check failed: %w", core.ErrQuotaExceeded)
+func (b batchSays) Upload(context.Context, *core.BatchUploadRequest) (*core.BatchUploadResponse, error) {
+	return nil, fmt.Errorf("quota check failed: %w", b.err)
 }
 
 func answerCode(t *testing.T, w *httptest.ResponseRecorder) string {
@@ -74,7 +78,7 @@ func TestFullStorageHasOneAnswerOnEveryUploadPath(t *testing.T) {
 		{"PUT", "/upload", uploadBlob(svc, "http://localhost"), "hello", nil},
 		{"PUT", "/mirror", mirrorBlob(svc, "http://localhost"), `{"url":"https://files.example/a"}`, nil},
 		{"POST", "/files", tus.tusCreate(), "", map[string]string{"Upload-Length": "5"}},
-		{"POST", "/batch/upload", NewBatchController(fullBatch{}, &fakeBlocklist{}, &fakeACR{}).BatchUpload, batchBody.String(), map[string]string{"Content-Type": batchType}},
+		{"POST", "/batch/upload", NewBatchController(batchSays{err: core.ErrQuotaExceeded}, &fakeBlocklist{}, &fakeACR{}).BatchUpload, batchBody.String(), map[string]string{"Content-Type": batchType}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			r := gin.New()
@@ -93,16 +97,76 @@ func TestFullStorageHasOneAnswerOnEveryUploadPath(t *testing.T) {
 	})
 }
 
-// A quota that could not be read is not a full one.
-func TestTusCreate_QuotaTroubleIsNotCalledFullStorage(t *testing.T) {
-	for want, quotaErr := range map[string]error{
-		"403 ACCESS_DENIED user is banned":         core.ErrUserBanned,
-		"500 INTERNAL_ERROR failed to check quota": errors.New("database is down"),
+// An account that could not be checked is neither full nor refused: every
+// path says to try again, and none tells the inner error.
+func TestUncheckedAccountIsToldToTryAgain(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const pk = "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+	down := fmt.Errorf("check: %w", core.ErrAccountUnavailable)
+	const want = "503 SERVICE_UNAVAILABLE storage is temporarily unavailable; try again shortly"
+
+	for name, media := range map[string]mediaTestServices{
+		"access": {acr: &recordingACR{deny: down}, blobs: &recordingBlobs{}, quota: quotaSays{}},
+		"quota":  {acr: &recordingACR{}, blobs: &recordingBlobs{}, quota: quotaSays{err: down}},
 	} {
-		h, err := NewTusHandler(nil, quotaSays{err: quotaErr}, nil, nil, nil, TusConfig{Store: newTusTestStore(t)}, zap.NewNop())
+		svc := fullServices{media}
+		tus, err := NewTusHandler(nil, media.quota, nil, media.acr, nil, TusConfig{Store: newTusTestStore(t)}, zap.NewNop())
 		require.NoError(t, err)
-		r := gin.New()
-		r.POST("/files", func(c *gin.Context) { c.Set(ctxPubkey, "0d") }, h.tusCreate())
-		require.Equal(t, want, answerCode(t, tusCreateRequest(r, "5")))
+		batchBody, batchType := batchUploadBody(t)
+		check := func(path string, w *httptest.ResponseRecorder) {
+			t.Run(name+path, func(t *testing.T) {
+				require.Equal(t, want, answerCode(t, w))
+				require.Equal(t, "5", w.Header().Get("Retry-After"))
+			})
+		}
+		send := func(method, path, body string, hdr map[string]string, h gin.HandlerFunc) {
+			r := gin.New()
+			r.Handle(method, path, func(c *gin.Context) { c.Set("pk", pk); c.Set(ctxPubkey, pk); c.Set("x", xHashA) }, h)
+			req := httptest.NewRequest(method, path, strings.NewReader(body))
+			for k, v := range hdr {
+				req.Header.Set(k, v)
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			check(path, w)
+		}
+		send("PUT", "/upload", "hello", nil, uploadBlob(svc, "http://localhost"))
+		send("PUT", "/mirror", `{"url":"https://files.example/a"}`, nil, mirrorBlob(svc, "http://localhost"))
+		send("POST", "/files", "", map[string]string{"Upload-Length": "5"}, tus.tusCreate())
+		send("POST", "/batch/upload", batchBody.String(), map[string]string{"Content-Type": batchType},
+			NewBatchController(batchSays{err: media.quota.CheckQuota(context.Background(), pk, 1)}, &fakeBlocklist{}, media.acr).BatchUpload)
+		check("/media", serveMedia(t, media, pk))
 	}
+}
+
+// A finished resumable upload used to be thrown away when the access check
+// could not be made at that moment.
+func TestTusFinish_KeepsTheUploadWhenTheAccountCannotBeChecked(t *testing.T) {
+	acr := &recordingACR{}
+	blobs := &tusSaveRecorder{}
+	h, err := NewTusHandler(blobs, nil, nil, acr, nil, TusConfig{Store: newTusTestStore(t)}, zap.NewNop())
+	require.NoError(t, err)
+	r := gin.New()
+	RegisterTusRoutes(r, h, func(c *gin.Context) { c.Set(ctxPubkey, failClosedPK) }, zap.NewNop())
+	created := tusCreateRequest(r, "5")
+	require.Equal(t, 201, created.Code, created.Body.String())
+	id := path.Base(created.Header().Get("Location"))
+
+	acr.deny = core.ErrAccountUnavailable
+	w := tusPatch(r, id, 0, "hello")
+	require.Equal(t, 503, w.Code, w.Body.String())
+	require.False(t, blobs.saved)
+
+	acr.deny = nil
+	w = tusPatch(r, id, 0, "hello")
+	require.Equal(t, 204, w.Code, w.Body.String())
+	require.True(t, blobs.saved, "the retry finishes the same upload")
+}
+
+func TestTusCreate_BannedKeyIsNotCalledFull(t *testing.T) {
+	h, err := NewTusHandler(nil, quotaSays{err: core.ErrUserBanned}, nil, nil, nil, TusConfig{Store: newTusTestStore(t)}, zap.NewNop())
+	require.NoError(t, err)
+	r := gin.New()
+	r.POST("/files", func(c *gin.Context) { c.Set(ctxPubkey, "0d") }, h.tusCreate())
+	require.Equal(t, "403 ACCESS_DENIED user is banned", answerCode(t, tusCreateRequest(r, "5")))
 }

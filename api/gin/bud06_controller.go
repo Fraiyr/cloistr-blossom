@@ -39,6 +39,9 @@ func uploadRequirements(
 			contentType,
 			contentLength,
 		); err != nil {
+			if abortOnAccount(ctx, err) {
+				return
+			}
 			ctx.Header(HeaderXUploadMessage, err.Error())
 			ctx.AbortWithStatus(http.StatusBadRequest)
 			return

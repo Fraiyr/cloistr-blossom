@@ -96,7 +96,7 @@ func uploadBlob(
 				abortLookupUnavailable(ctx)
 				return
 			}
-			if abortOnScreenRefusal(ctx, err) || abortOnFullStorage(ctx, err) {
+			if abortOnScreenRefusal(ctx, err) || abortOnAccount(ctx, err) {
 				return
 			}
 			clerrors.BadRequest(clerrors.CodeUploadFailed, err.Error()).Abort(ctx)
@@ -279,14 +279,19 @@ func abortOnScreenRefusal(ctx *gin.Context, err error) bool {
 	return true
 }
 
-// abortOnFullStorage answers 402 QUOTA_EXCEEDED when the account has no room
-// for the file, and reports whether it did. Every upload path answers this
-// way, so an app can tell its user that their storage is full.
-func abortOnFullStorage(ctx *gin.Context, err error) bool {
-	if !errors.Is(err, core.ErrQuotaExceeded) {
+// abortOnAccount answers for what every upload path asks about an account,
+// and reports whether it did: 402 QUOTA_EXCEEDED when it has no room for the
+// file, so an app can tell its user that their storage is full, and 503 with
+// Retry-After when the account could not be checked.
+func abortOnAccount(ctx *gin.Context, err error) bool {
+	switch {
+	case errors.Is(err, core.ErrQuotaExceeded):
+		clerrors.New(clerrors.CodeQuotaExceeded, core.ErrQuotaExceeded.Error(), http.StatusPaymentRequired).Abort(ctx)
+	case errors.Is(err, core.ErrAccountUnavailable):
+		abortLookupUnavailable(ctx)
+	default:
 		return false
 	}
-	clerrors.New(clerrors.CodeQuotaExceeded, core.ErrQuotaExceeded.Error(), http.StatusPaymentRequired).Abort(ctx)
 	return true
 }
 
