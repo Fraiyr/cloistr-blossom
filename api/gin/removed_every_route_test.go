@@ -61,7 +61,7 @@ func TestTusUpload_RefusesRemovedHash(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPatch, "/files/u1", nil)
 	pk := "0000000000000000000000000000000000000000000000000000000000000001"
-	_, err = h.finalizeUpload(c, "u1", &core.TusUpload{ID: "u1", Pubkey: pk, Size: int64(len(data)), Metadata: map[string]string{"filetype": "text/plain"}}, "")
+	_, err = h.finalizeUpload(c, "u1", &core.TusUpload{ID: "u1", Pubkey: pk, Size: int64(len(data)), Metadata: map[string]string{"filetype": "text/plain"}})
 	require.ErrorIs(t, err, core.ErrHashRemoved)
 	requireNotStoredAgain(t, blobs, hash)
 }

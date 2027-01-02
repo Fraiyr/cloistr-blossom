@@ -379,6 +379,10 @@ A resumable upload whose last byte arrived but whose finish got a `503` is kept.
 again, or just ask `HEAD /files/:id`: it finishes the upload first, and answers with the full
 `Upload-Offset` only when the file exists.
 
+`Upload-Checksum: sha256 <base64>` on `POST /files` or `PATCH /files/:id` is the digest of **that
+request's body**, not of the whole file. A chunk that does not match gets `460` and is not stored: send
+it again.
+
 ### BUD-07 Payments
 
 Paid uploads via Lightning Network (BOLT-11) or Cashu (ecash).

@@ -51,6 +51,6 @@ func TestTusUpload_ChecksStoredType(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPatch, "/files/u1", nil)
 	// blobService is nil, so reaching the save would panic.
-	_, err = h.finalizeUpload(c, "u1", &core.TusUpload{ID: "u1", Pubkey: "0000000000000000000000000000000000000000000000000000000000000001", Metadata: map[string]string{"filetype": "text/javascript"}}, "")
+	_, err = h.finalizeUpload(c, "u1", &core.TusUpload{ID: "u1", Pubkey: "0000000000000000000000000000000000000000000000000000000000000001", Metadata: map[string]string{"filetype": "text/javascript"}})
 	assert.ErrorIs(t, err, core.ErrUploadMimeTypeNotAllowed)
 }

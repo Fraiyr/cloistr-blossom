@@ -216,12 +216,13 @@ func (h *TusHandler) tusCreate() gin.HandlerFunc {
 			if err != nil {
 				h.log.Error("creation-with-upload failed", zap.Error(err))
 				_ = h.deleteUpload(uploadID)
+				ctx.Writer.Header().Del("Location")
 				ctx.Header("Content-Type", "text/plain")
 				ctx.String(chunkErrorStatus(err), err.Error())
 				return
 			}
 			info.Offset = chunk
-			if chunk >= info.Size && !h.finish(ctx, uploadID, &info, "") {
+			if chunk >= info.Size && !h.finish(ctx, uploadID, &info) {
 				return
 			}
 			ctx.Header("Upload-Offset", strconv.FormatInt(chunk, 10))
@@ -267,7 +268,7 @@ func (h *TusHandler) tusHead() gin.HandlerFunc {
 
 		// Every byte is here but the file was not made, because the finish was
 		// refused for the moment (503) or the server stopped: make it now.
-		if info.Size > 0 && info.Offset >= info.Size && !h.finish(ctx, uploadID, info, "") {
+		if info.Size > 0 && info.Offset >= info.Size && !h.finish(ctx, uploadID, info) {
 			return
 		}
 
@@ -361,16 +362,6 @@ func (h *TusHandler) tusPatch() gin.HandlerFunc {
 			return
 		}
 
-		// Handle checksum if provided
-		checksumHeader := ctx.GetHeader("Upload-Checksum")
-		var expectedChecksum string
-		if checksumHeader != "" {
-			parts := strings.SplitN(checksumHeader, " ", 2)
-			if len(parts) == 2 && parts[0] == "sha256" {
-				expectedChecksum = parts[1]
-			}
-		}
-
 		// Write chunk. The store refuses it if another request moved the
 		// offset first, so two replicas cannot both write at one offset.
 		var newOffset int64
@@ -397,7 +388,7 @@ func (h *TusHandler) tusPatch() gin.HandlerFunc {
 
 		// Check if upload is complete
 		if newOffset >= info.Size {
-			if !h.finish(ctx, uploadID, info, expectedChecksum) {
+			if !h.finish(ctx, uploadID, info) {
 				return
 			}
 		}
@@ -513,6 +504,34 @@ func (h *TusHandler) parseMetadata(header string) map[string]string {
 // errTusChunkTooLarge means a chunk ran past the declared Upload-Length.
 var errTusChunkTooLarge = errors.New("chunk exceeds Upload-Length")
 
+// statusChecksumMismatch is the tus protocol's status for it.
+const statusChecksumMismatch = 460
+
+var (
+	errTusChecksum    = errors.New("checksum mismatch: the chunk was not stored, send it again")
+	errTusChecksumBad = errors.New("Upload-Checksum must be sha256 and the base64 digest of this request's body")
+)
+
+// checkChunk compares a request's body with its Upload-Checksum header, if it
+// has one. As the protocol has it, that is the digest of this one chunk. It is
+// checked before the chunk is stored, so bytes damaged on the way never become
+// part of an upload, and whoever finishes it later needs no checksum.
+func checkChunk(ctx *gin.Context, data []byte) error {
+	header := ctx.GetHeader("Upload-Checksum")
+	if header == "" {
+		return nil
+	}
+	algorithm, digest, _ := strings.Cut(header, " ")
+	want, err := base64.StdEncoding.DecodeString(strings.TrimSpace(digest))
+	if algorithm != "sha256" || err != nil || len(want) != sha256.Size {
+		return errTusChecksumBad
+	}
+	if sha256.Sum256(data) != [sha256.Size]byte(want) {
+		return errTusChecksum
+	}
+	return nil
+}
+
 // appendBody stores the request body as the chunk at offset and returns the
 // new offset. A body longer than the bytes left in the upload is refused
 // whole rather than truncated.
@@ -529,6 +548,9 @@ func (h *TusHandler) appendBody(ctx *gin.Context, info *core.TusUpload, offset i
 	}
 	if int64(len(data)) > remaining {
 		return offset, errTusChunkTooLarge
+	}
+	if err := checkChunk(ctx, data); err != nil {
+		return offset, err
 	}
 	return h.store.AppendChunk(ctx.Request.Context(), info.ID, offset, data)
 }
@@ -548,6 +570,9 @@ func (h *TusHandler) matchStoredTail(ctx *gin.Context, info *core.TusUpload, off
 	if err != nil {
 		return offset, fmt.Errorf("read chunk: %w", err)
 	}
+	if err := checkChunk(ctx, data); err != nil {
+		return offset, err
+	}
 	stored, err := h.store.ReadFrom(ctx.Request.Context(), info.ID, offset)
 	if err != nil {
 		return offset, fmt.Errorf("read upload: %w", err)
@@ -565,6 +590,10 @@ func chunkErrorStatus(err error) int {
 		return http.StatusConflict
 	case errors.Is(err, errTusChunkTooLarge):
 		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, errTusChecksum):
+		return statusChecksumMismatch
+	case errors.Is(err, errTusChecksumBad):
+		return http.StatusBadRequest
 	case errors.Is(err, membudget.ErrBusy):
 		return http.StatusServiceUnavailable
 	case errors.Is(err, errTooManyUploads):
@@ -616,16 +645,11 @@ func (h *TusHandler) accessCheck(ctx *gin.Context, pubkey string) error {
 	return h.acr.Validate(ctx.Request.Context(), pubkey, core.ResourceUpload)
 }
 
-// statusChecksumMismatch is the tus protocol's status for it.
-const statusChecksumMismatch = 460
-
-var errTusChecksum = errors.New("checksum mismatch")
-
 // finish turns an upload whose every byte is stored into a file, and answers
 // the request if it could not. Whoever reports such an upload's offset must
 // call it first: a client takes offset = length as "the file is there".
-func (h *TusHandler) finish(ctx *gin.Context, uploadID string, info *core.TusUpload, expectedChecksum string) bool {
-	blob, err := h.finalizeUpload(ctx, uploadID, info, expectedChecksum)
+func (h *TusHandler) finish(ctx *gin.Context, uploadID string, info *core.TusUpload) bool {
+	blob, err := h.finalizeUpload(ctx, uploadID, info)
 	if errors.Is(err, core.ErrPubkeyBlocked) {
 		// Blocked after the upload was created; it can never finish.
 		_ = h.deleteUpload(uploadID)
@@ -653,13 +677,6 @@ func (h *TusHandler) finish(ctx *gin.Context, uploadID string, info *core.TusUpl
 		_ = h.deleteUpload(uploadID)
 		ctx.Header("Content-Type", "text/plain")
 		ctx.String(http.StatusForbidden, tusAccessDeniedMessage)
-		return false
-	}
-	if errors.Is(err, errTusChecksum) {
-		// The stored bytes are not what was sent; they can never finish.
-		_ = h.deleteUpload(uploadID)
-		ctx.Header("Content-Type", "text/plain")
-		ctx.String(statusChecksumMismatch, err.Error())
 		return false
 	}
 	if errors.Is(err, core.ErrFileSizeLimit) {
@@ -715,7 +732,7 @@ func (h *TusHandler) finish(ctx *gin.Context, uploadID string, info *core.TusUpl
 }
 
 // finalizeUpload completes the upload and creates the blob.
-func (h *TusHandler) finalizeUpload(ctx *gin.Context, uploadID string, info *core.TusUpload, expectedChecksum string) (*core.Blob, error) {
+func (h *TusHandler) finalizeUpload(ctx *gin.Context, uploadID string, info *core.TusUpload) (*core.Blob, error) {
 	// The key may have been blocklisted or lost access since the upload was
 	// created.
 	if blocked, err := h.blocklistCheck(ctx, info.Pubkey); err != nil {
@@ -747,14 +764,6 @@ func (h *TusHandler) finalizeUpload(ctx *gin.Context, uploadID string, info *cor
 	// Calculate hash
 	hash := sha256.Sum256(data)
 	hashStr := hex.EncodeToString(hash[:])
-
-	// Verify checksum if provided
-	if expectedChecksum != "" {
-		expectedBytes, err := base64.StdEncoding.DecodeString(expectedChecksum)
-		if err == nil && hex.EncodeToString(expectedBytes) != hashStr {
-			return nil, errTusChecksum
-		}
-	}
 
 	// Determine MIME type from metadata
 	mimeType := info.Metadata["filetype"]

@@ -181,23 +181,55 @@ func TestTusCreate_WithTheWholeFileMakesIt(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// Bytes that do not match their checksum must not become a file by asking
-// HEAD afterwards, which knows no checksum.
-func TestTusChecksumMismatch_IsFinal(t *testing.T) {
+// The checksum is that of the chunk it came with. Damaged bytes are not
+// stored, so nobody who finishes the upload later can make a file of them.
+func TestTusChecksum_IsCheckedPerChunkBeforeStoring(t *testing.T) {
 	shared := newTusShared(t)
 	r := shared.replicaWithBlocklist(t, &fakeBlocklist{})
-	data := []byte("damaged on the way")
-	id := tusCreateOn(t, r, len(data))
-	req := httptest.NewRequest(http.MethodPatch, "/files/"+id, bytes.NewReader(data))
-	req.Header.Set("X-Test-Caller", tusOwnerPK)
-	req.Header.Set("Content-Type", "application/offset+octet-stream")
-	req.Header.Set("Upload-Offset", "0")
-	sum := sha256.Sum256([]byte("what was meant"))
-	req.Header.Set("Upload-Checksum", "sha256 "+base64.StdEncoding.EncodeToString(sum[:]))
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	require.Equal(t, statusChecksumMismatch, w.Code, w.Body.String())
-	require.Equal(t, http.StatusNotFound, tusHeadOn(r, id).Code)
-	_, err := shared.blobs.GetFromHash(context.Background(), sha256Hex(data))
-	require.Error(t, err)
+	data := []byte("hello, world")
+	sum := func(b []byte) string {
+		d := sha256.Sum256(b)
+		return "sha256 " + base64.StdEncoding.EncodeToString(d[:])
+	}
+	send := func(method, path string, body []byte, hdr map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		req.Header.Set("X-Test-Caller", tusOwnerPK)
+		req.Header.Set("Content-Type", "application/offset+octet-stream")
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	stored := func(b []byte) bool {
+		_, err := shared.blobs.GetFromHash(context.Background(), sha256Hex(b))
+		return err == nil
+	}
+
+	t.Run("in chunks", func(t *testing.T) {
+		id := tusCreateOn(t, r, len(data))
+		patch := func(offset string, body []byte, checksum string) int {
+			return send(http.MethodPatch, "/files/"+id, body, map[string]string{"Upload-Offset": offset, "Upload-Checksum": checksum}).Code
+		}
+		require.Equal(t, http.StatusNoContent, patch("0", data[:5], sum(data[:5])))
+		require.Equal(t, statusChecksumMismatch, patch("5", []byte("damaged"), sum(data[5:])))
+		require.Equal(t, "5", tusHeadOn(r, id).Header().Get("Upload-Offset"), "the damaged chunk is not stored")
+		require.Equal(t, http.StatusBadRequest, patch("5", data[5:], "md5 abc"))
+		require.Equal(t, http.StatusNoContent, patch("5", data[5:], sum(data[5:])), "the last chunk's own checksum is right")
+		require.True(t, stored(data))
+	})
+	t.Run("with the creation", func(t *testing.T) {
+		whole := []byte("sent at once, with a checksum")
+		create := func(body []byte) *httptest.ResponseRecorder {
+			return send(http.MethodPost, "/files", body, map[string]string{"Upload-Length": strconv.Itoa(len(body)), "Upload-Checksum": sum(whole)})
+		}
+		damaged := []byte("sent at once, with a checksuN")
+		w := create(damaged)
+		require.Equal(t, statusChecksumMismatch, w.Code)
+		require.Empty(t, w.Header().Get("Location"))
+		require.False(t, stored(damaged))
+		require.Equal(t, http.StatusCreated, create(whole).Code)
+		require.True(t, stored(whole))
+	})
 }
